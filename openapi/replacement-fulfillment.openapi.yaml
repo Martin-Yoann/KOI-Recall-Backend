@@ -1,0 +1,1035 @@
+components:
+  parameters: {}
+  schemas:
+    ConsumerAddress:
+      properties:
+        city:
+          maxLength: 100
+          minLength: 1
+          type: string
+        countryCode:
+          default: US
+          maxLength: 2
+          minLength: 2
+          type: string
+        line1:
+          maxLength: 160
+          minLength: 1
+          type: string
+        line2:
+          maxLength: 160
+          type: string
+        postalCode:
+          maxLength: 20
+          minLength: 3
+          type: string
+        state:
+          maxLength: 80
+          minLength: 2
+          type: string
+      required:
+        - line1
+        - city
+        - state
+        - postalCode
+      type: object
+info:
+  title: KOI Replacement Fulfillment Admin API
+  version: 1.0.0
+openapi: 3.1.0
+paths:
+  /admin/campaigns/{slug}/replacement-policy:
+    get:
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Read versioned replacement configuration
+      tags:
+        - Replacement fulfillment
+    put:
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                policy:
+                  additionalProperties: false
+                  properties:
+                    defaultCarrierCode:
+                      nullable: true
+                      pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+                      type: string
+                    quantityRule:
+                      enum:
+                        - approved_quantity
+                      type: string
+                    replacementName:
+                      maxLength: 240
+                      minLength: 1
+                      type: string
+                    replacementSku:
+                      enum:
+                        - CDM-CMUL-4ML-018-CT-05
+                      type: string
+                    returnRequired:
+                      enum:
+                        - false
+                      type: boolean
+                    workflowVersion:
+                      enum:
+                        - no_return_v1
+                      type: string
+                  required:
+                    - workflowVersion
+                    - returnRequired
+                    - replacementSku
+                    - replacementName
+                    - quantityRule
+                    - defaultCarrierCode
+                  type: object
+                versionId:
+                  format: uuid
+                  type: string
+              required:
+                - versionId
+                - policy
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Configure a draft replacement policy without publishing
+      tags:
+        - Replacement fulfillment
+  /admin/campaigns/{slug}/replacement-policy/draft:
+    post:
+      parameters:
+        - in: path
+          name: slug
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Prepare an unpublished draft from existing published content; no new approvals or policy activation
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/delivery-contact:
+    put:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                contact:
+                  additionalProperties: false
+                  properties:
+                    address:
+                      $ref: "#/components/schemas/ConsumerAddress"
+                    firstName:
+                      maxLength: 100
+                      minLength: 1
+                      type: string
+                    lastName:
+                      maxLength: 100
+                      minLength: 1
+                      type: string
+                    phone:
+                      maxLength: 40
+                      type: string
+                  required:
+                    - firstName
+                    - lastName
+                    - address
+                  type: object
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                reason:
+                  maxLength: 1000
+                  minLength: 10
+                  type: string
+              required:
+                - contact
+                - reason
+                - expectedVersion
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Append an encrypted delivery contact correction
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/replacement-enrollment:
+    post:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                policyVersionId:
+                  format: uuid
+                  type: string
+                reason:
+                  maxLength: 1000
+                  minLength: 10
+                  type: string
+                verifiedUnshipped:
+                  enum:
+                    - true
+                  type: boolean
+              required:
+                - policyVersionId
+                - expectedVersion
+                - reason
+                - verifiedUnshipped
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Owner only enroll a verified unshipped legacy replacement
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/replacement-items:
+    put:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                items:
+                  items:
+                    additionalProperties: false
+                    properties:
+                      lineId:
+                        format: uuid
+                        type: string
+                      quantity:
+                        maximum: 100
+                        minimum: 1
+                        type: integer
+                      replacementName:
+                        maxLength: 240
+                        minLength: 1
+                        type: string
+                      replacementSku:
+                        maxLength: 120
+                        minLength: 1
+                        type: string
+                    required:
+                      - lineId
+                      - replacementSku
+                      - replacementName
+                      - quantity
+                    type: object
+                  type: array
+              required:
+                - items
+                - expectedVersion
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Confirm the single replacement SKU and approved quantity
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/shipment:
+    post:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 160
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                carrierCode:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+                  type: string
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                shippedAt:
+                  format: date-time
+                  type: string
+                trackingNumber:
+                  maxLength: 120
+                  minLength: 3
+                  type: string
+              required:
+                - carrierCode
+                - trackingNumber
+                - expectedVersion
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Record a carrier shipment or delegate to legacy shipment handling
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/shipment/correction:
+    post:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 160
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                carrierCode:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+                  type: string
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                reason:
+                  maxLength: 1000
+                  minLength: 10
+                  type: string
+                shippedAt:
+                  format: date-time
+                  type: string
+                trackingNumber:
+                  maxLength: 120
+                  minLength: 3
+                  type: string
+              required:
+                - carrierCode
+                - trackingNumber
+                - expectedVersion
+                - reason
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Correct a shipment with an audited reason and incremented revision
+      tags:
+        - Replacement fulfillment
+  /admin/cases/{caseRef}/resolution/shipment/notification-retry:
+    post:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Retry the current logical shipment notice
+      tags:
+        - Replacement fulfillment
+  /admin/replacement-shipment-imports/preview:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                csv:
+                  maxLength: 2097152
+                  type: string
+              required:
+                - csv
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Validate CSV and freeze a 30 minute preview without shipping
+      tags:
+        - Replacement fulfillment
+  /admin/replacement-shipment-imports/{id}:
+    get:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Read durable import progress
+      tags:
+        - Replacement fulfillment
+  /admin/replacement-shipment-imports/{id}/commit:
+    post:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 160
+            minLength: 1
+            type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Commit valid preview rows to durable background processing
+      tags:
+        - Replacement fulfillment
+  /admin/replacement-shipment-imports/{id}/results:
+    get:
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            format: uuid
+            type: string
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: UTF-8 BOM CSV. Sensitive downloads require replacement.export and case.detail.read_pii_raw. Export does not change business state.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Download import validation and execution results
+      tags:
+        - Replacement fulfillment
+  /admin/replacement-shipment-template:
+    get:
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: UTF-8 BOM CSV. Sensitive downloads require replacement.export and case.detail.read_pii_raw. Export does not change business state.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Download blank one-case-per-row tracking template
+      tags:
+        - Replacement fulfillment
+  /admin/replacements:
+    get:
+      parameters:
+        - in: query
+          name: campaignId
+          required: false
+          schema:
+            format: uuid
+            type: string
+        - in: query
+          name: caseReference
+          required: false
+          schema:
+            maxLength: 50
+            type: string
+        - in: query
+          name: trackingNumber
+          required: false
+          schema:
+            maxLength: 120
+            type: string
+        - in: query
+          name: approvedFrom
+          required: false
+          schema:
+            format: date-time
+            type: string
+        - in: query
+          name: approvedTo
+          required: false
+          schema:
+            format: date-time
+            type: string
+        - in: query
+          name: stage
+          required: false
+          schema:
+            enum:
+              - pending
+              - shipped
+              - missing_info
+              - legacy_review
+            type: string
+        - in: query
+          name: page
+          required: false
+          schema:
+            exclusiveMinimum: true
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: List masked replacement queue
+      tags:
+        - Replacement fulfillment
+  /admin/replacements/export:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                caseReferences:
+                  items:
+                    type: string
+                  maxItems: 1000
+                  minItems: 1
+                  type: array
+                filter:
+                  properties:
+                    approvedFrom:
+                      format: date-time
+                      type: string
+                    approvedTo:
+                      format: date-time
+                      type: string
+                    campaignId:
+                      format: uuid
+                      type: string
+                    caseReference:
+                      maxLength: 50
+                      type: string
+                    page:
+                      exclusiveMinimum: true
+                      minimum: 0
+                      type: integer
+                    stage:
+                      enum:
+                        - pending
+                        - shipped
+                        - missing_info
+                        - legacy_review
+                      type: string
+                    trackingNumber:
+                      maxLength: 120
+                      type: string
+                  type: object
+                template:
+                  type: boolean
+              type: object
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: UTF-8 BOM CSV. Sensitive downloads require replacement.export and case.detail.read_pii_raw. Export does not change business state.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Download dispatch CSV without changing fulfillment state
+      tags:
+        - Replacement fulfillment
+  /admin/replacements/{caseRef}:
+    get:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Read effective delivery contact with raw PII permission
+      tags:
+        - Replacement fulfillment
+  /admin/replacements/{caseRef}/shipment:
+    post:
+      parameters:
+        - in: path
+          name: caseRef
+          required: true
+          schema:
+            pattern: ^KOI-[A-Z0-9]{4}-[A-Z0-9]{8}$
+            type: string
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            maxLength: 160
+            minLength: 1
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                carrierCode:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+                  type: string
+                expectedVersion:
+                  exclusiveMinimum: true
+                  minimum: 0
+                  type: integer
+                shippedAt:
+                  format: date-time
+                  type: string
+                trackingNumber:
+                  maxLength: 120
+                  minLength: 3
+                  type: string
+              required:
+                - carrierCode
+                - trackingNumber
+                - expectedVersion
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Record shipment completion and enqueue a single notification atomically
+      tags:
+        - Replacement fulfillment
+  /admin/shipping-carriers:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Read configured official carriers
+      tags:
+        - Replacement fulfillment
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              additionalProperties: false
+              properties:
+                code:
+                  pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+                  type: string
+                enabled:
+                  type: boolean
+                name:
+                  maxLength: 160
+                  minLength: 1
+                  type: string
+                officialHosts:
+                  items:
+                    pattern: ^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$
+                    type: string
+                  maxItems: 10
+                  minItems: 1
+                  type: array
+                trackingHomepageUrl:
+                  maxLength: 1000
+                  nullable: true
+                  type: string
+                trackingUrlTemplate:
+                  maxLength: 1000
+                  nullable: true
+                  type: string
+              required:
+                - code
+                - name
+                - enabled
+                - officialHosts
+                - trackingUrlTemplate
+                - trackingHomepageUrl
+              type: object
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Owner only create or update an official carrier
+      tags:
+        - Replacement fulfillment
+  /internal/jobs/replacement-fulfillment:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Drain replacement imports then the transactional outbox; external minute scheduler and CRON_SECRET required
+      tags:
+        - Replacement fulfillment
+  /internal/jobs/replacement-imports:
+    get:
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  nullable: true
+                properties: {}
+                type: object
+          description: Operation result. Reads never include delivery addresses unless raw PII access is explicitly required.
+        "401":
+          description: Staff session required
+        "403":
+          description: Permission required
+        "409":
+          description: Version, tracking ownership or idempotency conflict
+        "422":
+          description: Invalid input or ineligible replacement
+      summary: Process at most 50 rows with a 20 second start budget; CRON_SECRET bearer required
+      tags:
+        - Replacement fulfillment

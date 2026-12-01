@@ -16,3 +16,5 @@ export * from './operations.js';
 export * from './resolutions.js';
 export * from './refund-exports.js';
 export * from './staff.js';
+
+export * from './replacement-fulfillment.js';

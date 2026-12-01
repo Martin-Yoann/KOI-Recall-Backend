@@ -1,3 +1,4 @@
+import type { ReplacementPolicy } from '../../modules/replacement-fulfillment/types.js';
 import { sql } from 'drizzle-orm';
 import {
   type AnyPgColumn,
@@ -53,6 +54,9 @@ export const campaignVersions = pgTable(
       .references((): AnyPgColumn => recallCampaigns.id, { onDelete: 'cascade' }),
     versionNumber: integer('version_number').notNull(),
     status: campaignVersionStatusEnum('status').notNull().default('draft'),
+    replacementFulfillmentPolicy: jsonb(
+      'replacement_fulfillment_policy',
+    ).$type<ReplacementPolicy>(),
     schemaVersion: varchar('schema_version', { length: 40 }).notNull().default('phase1-v1'),
     // M1 nullable for legacy versions; M3 makes published versions require both fields.
     privacyNoticeVersion: varchar('privacy_notice_version', { length: 80 }),

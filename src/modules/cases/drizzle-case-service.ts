@@ -233,6 +233,7 @@ export class DrizzleCaseService implements CaseService {
           campaignSlug: recallCampaigns.slug,
           campaignStatus: recallCampaigns.status,
           versionCampaignId: campaignVersions.campaignId,
+          replacementFulfillmentPolicy: campaignVersions.replacementFulfillmentPolicy,
           privacyNoticeVersion: campaignVersions.privacyNoticeVersion,
         })
         .from(claimDrafts)
@@ -285,13 +286,22 @@ export class DrizzleCaseService implements CaseService {
 
       this.validateConsents(command.body, locked.privacyNoticeVersion);
       if (command.body.contentTranslationId) {
-        const [translation] = await tx.select({ id: campaignTranslationRevisions.id }).from(campaignTranslationRevisions).where(and(
-          eq(campaignTranslationRevisions.id, command.body.contentTranslationId),
-          eq(campaignTranslationRevisions.campaignVersionId, locked.campaignVersionId),
-          eq(campaignTranslationRevisions.locale, command.body.contentLocale ?? ''),
-          inArray(campaignTranslationRevisions.status, ['published', 'superseded']),
-        )).limit(1);
-        if (!translation) throw new ClaimValidationError('The displayed translation does not belong to this claim version or was not published.');
+        const [translation] = await tx
+          .select({ id: campaignTranslationRevisions.id })
+          .from(campaignTranslationRevisions)
+          .where(
+            and(
+              eq(campaignTranslationRevisions.id, command.body.contentTranslationId),
+              eq(campaignTranslationRevisions.campaignVersionId, locked.campaignVersionId),
+              eq(campaignTranslationRevisions.locale, command.body.contentLocale ?? ''),
+              inArray(campaignTranslationRevisions.status, ['published', 'superseded']),
+            ),
+          )
+          .limit(1);
+        if (!translation)
+          throw new ClaimValidationError(
+            'The displayed translation does not belong to this claim version or was not published.',
+          );
       }
       if (new Set(command.body.documentIds).size !== command.body.documentIds.length) {
         throw new ClaimValidationError('Document IDs must be unique.');
@@ -544,6 +554,12 @@ export class DrizzleCaseService implements CaseService {
         caseId,
         requestedType: resolutionTypeForRemedyCode(command.body.remedyCode),
         requestedRemedyOptionId: remedy.id,
+        replacementPolicy:
+          command.body.remedyCode === 'replacement' ? locked.replacementFulfillmentPolicy : null,
+        workflowVersion:
+          command.body.remedyCode === 'replacement'
+            ? (locked.replacementFulfillmentPolicy?.workflowVersion ?? null)
+            : null,
       });
       await tx.insert(submissionSnapshots).values({
         caseId,

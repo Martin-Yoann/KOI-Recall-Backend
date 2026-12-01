@@ -1173,9 +1173,22 @@ export function registerAdminRoutes(
   });
 
   app.post('/admin/cases/:caseRef/resolution/shipment', async (context) => {
+    const body = await bodyRecord(context);
+    if (body.carrierCode !== undefined && registry.services.replacements) {
+      const principal = await requirePermission(context, registry, 'replacement.shipment.write');
+      if (principal instanceof Response) return principal;
+      const { shipmentInputSchema } = await import('../contracts/replacement-fulfillment.js');
+      return context.json(
+        await registry.services.replacements.ship(
+          context.req.param('caseRef'),
+          shipmentInputSchema.parse(body),
+          principal,
+          context.req.header('Idempotency-Key') ?? '',
+        ),
+      );
+    }
     const guard = await requirePermission(context, registry, 'case.status.transition');
     if (guard instanceof Response) return guard;
-    const body = await bodyRecord(context);
     const trackingNumber = asString(body.trackingNumber)?.trim();
     const expectedVersion =
       typeof body.expectedVersion === 'number'

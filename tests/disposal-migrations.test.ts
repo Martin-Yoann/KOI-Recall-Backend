@@ -21,8 +21,12 @@ import { describe, expect, it } from 'vitest';
 /** `0017_curvy_nehzno.sql` is the first migration of the disposal feature. */
 const FIRST_DISPOSAL_MIGRATION = 17;
 // This independent identity/access migration intentionally promotes the designated
-// staff Owner. D22 constrains disposal rollout data, not later staff administration.
-const NON_DISPOSAL_MIGRATIONS = new Set(['0028_configurable_access.sql']);
+// staff Owner. The replacement workflow adds revision metadata, not disposal classification.
+// D22 constrains disposal rollout data, not independent identity or fulfillment features.
+const NON_DISPOSAL_MIGRATIONS = new Set([
+  '0028_configurable_access.sql',
+  '0033_puzzling_nocturne.sql',
+]);
 
 interface Migration {
   file: string;

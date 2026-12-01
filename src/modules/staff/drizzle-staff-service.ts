@@ -18,6 +18,7 @@ import {
 } from '../../shared/errors.js';
 import {
   accessPolicySchema,
+  readAccessPolicy,
   accessRoleIdsSchema,
   defaultAccessPolicy,
   effectivePermissions,
@@ -77,7 +78,7 @@ export class DrizzleStaffService implements StaffService {
       [row] = await this.db.select().from(staffAccessPolicy).where(eq(staffAccessPolicy.id, 1));
     }
     if (!row) throw new Error('Access policy is missing.');
-    return { ...accessPolicySchema.parse(row.policy), revision: row.revision };
+    return { ...readAccessPolicy(row.policy), revision: row.revision };
   }
 
   async updateAccessPolicy(
@@ -91,7 +92,7 @@ export class DrizzleStaffService implements StaffService {
       .where(eq(staffAccessPolicy.id, 1))
       .for('update');
     if (!locked) throw new ClaimConflictError('Load role management before editing roles.');
-    const before = accessPolicySchema.parse(locked.policy);
+    const before = readAccessPolicy(locked.policy);
     const removedIds = Object.keys(before.roles).filter((id) => !Object.hasOwn(parsed.roles, id));
     if (removedIds.length) {
       const users = await this.listStaff();
@@ -131,7 +132,7 @@ export class DrizzleStaffService implements StaffService {
       .where(eq(staffAccessPolicy.id, 1))
       .for('update');
     if (!row) throw new ClaimConflictError('Load role management before assigning roles.');
-    const policy = accessPolicySchema.parse(row.policy);
+    const policy = readAccessPolicy(row.policy);
     if (ids.some((id) => !Object.hasOwn(policy.roles, id)))
       throw new ClaimValidationError('One or more selected roles no longer exist.');
     return parsed.data;

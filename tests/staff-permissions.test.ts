@@ -14,9 +14,9 @@ describe('staff permissions matrix', () => {
     expect(ALL_PERMISSIONS).toContain('case.detail.read_pii_raw');
   });
 
-  it('grants every permission to ADMIN', () => {
+  it('grants legacy permissions to ADMIN without new replacement privileges', () => {
     for (const permission of ALL_PERMISSIONS) {
-      expect(hasPermission('ADMIN', permission)).toBe(true);
+      expect(hasPermission('ADMIN', permission)).toBe(!permission.startsWith('replacement.'));
     }
   });
 
@@ -27,6 +27,9 @@ describe('staff permissions matrix', () => {
    * least of all one that can tell a consumer to destroy a product.
    */
   const NOT_GRANTED_TO_MANAGER: readonly string[] = [
+    'replacement.export',
+    'replacement.shipment.write',
+    'replacement.shipment.correct',
     'staff.manage',
     'review.close',
     'disposal.review',
@@ -56,7 +59,9 @@ describe('staff permissions matrix', () => {
       }
     }
     const granted = new Set(STAFF_ROLES.flatMap((role) => [...ROLE_PERMISSIONS[role]]));
-    expect([...granted].sort()).toEqual([...declared].sort());
+    expect([...granted].sort()).toEqual(
+      [...declared].filter((p) => !p.startsWith('replacement.')).sort(),
+    );
   });
 
   it('keeps reportability sign-off off the operations role (separation of duties)', () => {

@@ -1342,6 +1342,7 @@ export class DrizzleAdminService implements AdminService {
 
     const [resolutionRow] = await db
       .select({
+        workflowVersion: caseResolutions.workflowVersion,
         requestedType: caseResolutions.requestedType,
         approvedType: caseResolutions.approvedType,
         status: caseResolutions.status,
@@ -1465,6 +1466,7 @@ export class DrizzleAdminService implements AdminService {
         locale: caseRow.locale,
         eventId: event!.id,
         ...(trimmedNote ? { note: trimmedNote } : {}),
+        workflowVersion: resolutionRow?.workflowVersion ?? null,
         resolutionStatus: resolutionRow?.status ?? null,
         approvedType: resolutionRow?.approvedType ?? null,
       });
@@ -1517,6 +1519,7 @@ export class DrizzleAdminService implements AdminService {
       locale: caseRow.locale,
       eventId: event!.id,
       ...(trimmedNote ? { note: trimmedNote } : {}),
+      workflowVersion: resolutionRow?.workflowVersion ?? null,
       resolutionStatus: resolutionRow?.status ?? null,
       approvedType: resolutionRow?.approvedType ?? null,
     });
@@ -1535,6 +1538,7 @@ export class DrizzleAdminService implements AdminService {
     locale: string;
     eventId: string;
     note?: string;
+    workflowVersion?: string | null;
     resolutionStatus: 'requested' | 'approved' | 'externally_completed' | 'cancelled' | null;
     approvedType: 'replacement' | 'refund' | null;
   }): Promise<void> {
@@ -1545,6 +1549,7 @@ export class DrizzleAdminService implements AdminService {
       caseReference: params.caseReference,
       eventId: params.eventId,
       ...(params.note ? { note: params.note } : {}),
+      workflowVersion: params.workflowVersion ?? null,
       resolutionStatus: params.resolutionStatus,
       approvedType: params.approvedType,
       consumerWebBaseUrl: this.consumerWebBaseUrl,

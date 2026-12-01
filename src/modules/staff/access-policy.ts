@@ -10,6 +10,9 @@ import {
 export const OWNER_EMAIL = 'admin@koi-platform.com';
 
 export const PERMISSION_NAMES: Record<Permission, string> = {
+  'replacement.export': 'Export replacement delivery details',
+  'replacement.shipment.write': 'Record replacement shipments',
+  'replacement.shipment.correct': 'Correct replacement shipments',
   'case.queue.read': 'View case queues',
   'case.detail.read': 'View case details',
   'case.detail.read_pii_raw': 'View raw PII',
@@ -106,4 +109,19 @@ export function effectivePermissions(
       ids.flatMap((id) => (Object.hasOwn(policy.roles, id) ? policy.roles[id]!.permissions : [])),
     ),
   ];
+}
+
+/** Adds display names only; never changes persisted role grants or policy revision. */
+export function readAccessPolicy(value: unknown): AccessPolicy {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return accessPolicySchema.parse(value);
+  const input = value as Record<string, unknown>;
+  const names = input.permissionNames;
+  return accessPolicySchema.parse({
+    ...input,
+    permissionNames: {
+      ...PERMISSION_NAMES,
+      ...(names && typeof names === 'object' && !Array.isArray(names) ? names : {}),
+    },
+  });
 }

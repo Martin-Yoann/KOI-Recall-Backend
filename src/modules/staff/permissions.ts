@@ -3,6 +3,9 @@
 export type StaffRole = 'ADMIN' | 'MANAGER' | 'COMPLIANCE';
 
 export type Permission =
+  | 'replacement.export'
+  | 'replacement.shipment.write'
+  | 'replacement.shipment.correct'
   | 'case.queue.read'
   | 'case.detail.read'
   | 'case.detail.read_pii_raw'
@@ -70,6 +73,9 @@ export const ROLE_PERMISSIONS: Readonly<Record<StaffRole, ReadonlySet<Permission
 
 /** All permissions, for exhaustive test coverage. */
 export const ALL_PERMISSIONS: readonly Permission[] = [
+  'replacement.export',
+  'replacement.shipment.write',
+  'replacement.shipment.correct',
   'case.queue.read',
   'case.detail.read',
   'case.detail.read_pii_raw',

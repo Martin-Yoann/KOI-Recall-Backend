@@ -1,3 +1,4 @@
+import { replacementPublicViewSchema } from './replacement-fulfillment.js';
 import { z } from '@hono/zod-openapi';
 
 import { isoDateTime } from './common.js';
@@ -76,7 +77,8 @@ export const caseStatusLookupResponseSchema = z
       description: 'Coarse public status derived server-side from the internal lifecycle.',
     }),
     publicStatusLabel: z.string().min(1).openapi({
-      description: 'Legacy English display copy. Localized clients should use publicStatus as the message identifier.',
+      description:
+        'Legacy English display copy. Localized clients should use publicStatus as the message identifier.',
       example: 'Under review',
     }),
     consumerNextAction: z.string().min(1).openapi({
@@ -93,6 +95,7 @@ export const caseStatusLookupResponseSchema = z
         'Display name of the operationally approved resolution; populated only once that fact is consumer-visible.',
       example: 'Refund',
     }),
+    replacement: replacementPublicViewSchema.nullable().optional(),
     lastUpdatedAt: isoDateTime.openapi({
       description: 'When the case was last updated (ISO 8601 UTC).',
     }),

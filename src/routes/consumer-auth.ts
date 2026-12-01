@@ -1,3 +1,5 @@
+import type { ReplacementPublicView } from '../modules/replacement-fulfillment/types.js';
+import { readReplacementPublicView } from '../modules/replacement-fulfillment/public-reader.js';
 // ============================================================
 // KOI Recall — Consumer Auth Routes (Phase 2)
 // Public consumer account lifecycle: register / login / logout / me / avatar
@@ -95,7 +97,10 @@ interface ConsumerPublic {
   claimsAccessVerified: boolean;
 }
 
-function toPublic(row: typeof consumerUsers.$inferSelect, claimsAccessVerified = false): ConsumerPublic {
+function toPublic(
+  row: typeof consumerUsers.$inferSelect,
+  claimsAccessVerified = false,
+): ConsumerPublic {
   return {
     consumerUserId: row.id,
     email: row.email,
@@ -116,9 +121,11 @@ type ConsumerClaimStatus =
   | 'verified'
   | 'remedy_issued'
   | 'resolved'
+  | 'closed'
   | 'rejected';
 
 interface ConsumerClaimSummary {
+  replacement?: ReplacementPublicView | null;
   id: string;
   claimNumber: string;
   caseRef: string;
@@ -178,7 +185,11 @@ async function resolveBearer(authHeader: string | undefined): Promise<ConsumerId
     .update(consumerSessions)
     .set({ lastUsedAt: new Date() })
     .where(eq(consumerSessions.id, row.session.id));
-  return { ...row.user, sessionId: row.session.id, claimsAccessVerified: Boolean(row.session.emailVerifiedAt) };
+  return {
+    ...row.user,
+    sessionId: row.session.id,
+    claimsAccessVerified: Boolean(row.session.emailVerifiedAt),
+  };
 }
 
 function problem(
@@ -220,11 +231,15 @@ function readNullableString(body: Record<string, unknown>, key: string): string 
 function normalizeClaimStatus(
   caseStatus: typeof recallCases.$inferSelect.status,
   resolutionStatus: typeof caseResolutions.$inferSelect.status | null,
+  workflowVersion?: string | null,
+  shipmentId?: string | null,
 ): ConsumerClaimStatus {
   if (caseStatus === 'rejected' || caseStatus === 'duplicate' || caseStatus === 'withdrawn')
     return 'rejected';
-  if (caseStatus === 'closed') return 'resolved';
-  if (resolutionStatus === 'externally_completed') return 'resolved';
+  if (caseStatus === 'closed')
+    return workflowVersion === 'no_return_v1' && !shipmentId ? 'closed' : 'resolved';
+  if (resolutionStatus === 'externally_completed' && workflowVersion !== 'no_return_v1')
+    return 'resolved';
   if (
     resolutionStatus === 'approved' ||
     caseStatus === 'approved' ||
@@ -262,6 +277,8 @@ async function buildConsumerClaim(caseId: string): Promise<ConsumerClaimSummary 
       dateCode: claimedProducts.dateCode,
       resolutionRequestedType: caseResolutions.requestedType,
       resolutionApprovedType: caseResolutions.approvedType,
+      workflowVersion: caseResolutions.workflowVersion,
+      shipmentId: caseResolutions.shipmentId,
       resolutionStatus: caseResolutions.status,
       refundAmountMinor: caseResolutions.refundAmountMinor,
       currency: caseResolutions.currency,
@@ -351,7 +368,13 @@ async function buildConsumerClaim(caseId: string): Promise<ConsumerClaimSummary 
     remedyTitle: remedyType === 'refund' ? 'Refund' : 'Replacement',
     remedyType,
     ...(refundAmount !== undefined ? { refundAmount } : {}),
-    status: normalizeClaimStatus(joined.caseStatus, joined.resolutionStatus ?? null),
+    status: normalizeClaimStatus(
+      joined.caseStatus,
+      joined.resolutionStatus ?? null,
+      joined.workflowVersion,
+      joined.shipmentId,
+    ),
+    replacement: await readReplacementPublicView(handle.db, caseId),
     ...(infoRequest !== undefined ? { infoRequest } : {}),
     evidenceCount: eventRows.filter((eventRow) => eventRow.eventType === 'document.uploaded')
       .length,
@@ -429,42 +452,110 @@ async function lookupLegacyClaimView(
   };
 }
 
-export function registerConsumerAuthRoutes(app: OpenAPIHono<AppEnv>, verification: { email?: TransactionalEmailPort; consumerWebBaseUrl?: string } = {}) {
+export function registerConsumerAuthRoutes(
+  app: OpenAPIHono<AppEnv>,
+  verification: { email?: TransactionalEmailPort; consumerWebBaseUrl?: string } = {},
+) {
   app.use('/v1/consumer-auth/*', async (c, next) => {
     c.header('Cache-Control', 'no-store');
     await next();
   });
-  const verificationRequired = (c: Context<AppEnv>) => c.json({
-    type: problemType('email-verification-required'), title: 'Email Verification Required', status: 403,
-    detail: 'Confirm ownership of your email in this login session before viewing account-linked claims.', requestId: c.get('requestId'),
-  }, 403, { 'Content-Type': 'application/problem+json' });
+  const verificationRequired = (c: Context<AppEnv>) =>
+    c.json(
+      {
+        type: problemType('email-verification-required'),
+        title: 'Email Verification Required',
+        status: 403,
+        detail:
+          'Confirm ownership of your email in this login session before viewing account-linked claims.',
+        requestId: c.get('requestId'),
+      },
+      403,
+      { 'Content-Type': 'application/problem+json' },
+    );
 
   app.post('/v1/consumer-auth/email-verification', async (c) => {
     const user = await resolveBearer(c.req.header('Authorization'));
     if (!user) return problem(c, 401, 'Unauthorized', 'A valid session token is required.');
     if (user.claimsAccessVerified) return c.json({ status: 'verified' });
-    if (!verification.email || !verification.consumerWebBaseUrl) return problem(c, 503, 'Service Unavailable', 'Email verification is temporarily unavailable.');
+    if (!verification.email || !verification.consumerWebBaseUrl)
+      return problem(
+        c,
+        503,
+        'Service Unavailable',
+        'Email verification is temporarily unavailable.',
+      );
     const body = await c.req.json<unknown>().catch(() => null);
-    if (!isRecord(body) || (body.locale !== undefined && body.locale !== 'en-US' && body.locale !== 'es-US'))
+    if (
+      !isRecord(body) ||
+      (body.locale !== undefined && body.locale !== 'en-US' && body.locale !== 'es-US')
+    )
       return problem(c, 400, 'Invalid Request', 'A supported verification language is required.');
     const token = newToken();
     const issued = await db().transaction(async (tx) => {
       // Serialize across every session of this account: changing sessions cannot bypass the cooldown.
-      await tx.select({ id: consumerUsers.id }).from(consumerUsers).where(eq(consumerUsers.id, user.id)).for('update');
-      const [recent] = await tx.select({ createdAt: consumerEmailVerifications.createdAt }).from(consumerEmailVerifications)
-        .where(eq(consumerEmailVerifications.userId, user.id)).orderBy(desc(consumerEmailVerifications.createdAt)).limit(1);
+      await tx
+        .select({ id: consumerUsers.id })
+        .from(consumerUsers)
+        .where(eq(consumerUsers.id, user.id))
+        .for('update');
+      const [recent] = await tx
+        .select({ createdAt: consumerEmailVerifications.createdAt })
+        .from(consumerEmailVerifications)
+        .where(eq(consumerEmailVerifications.userId, user.id))
+        .orderBy(desc(consumerEmailVerifications.createdAt))
+        .limit(1);
       if (recent && Date.now() - recent.createdAt.getTime() < 60_000) return null;
-      await tx.update(consumerEmailVerifications).set({ consumedAt: new Date() }).where(and(eq(consumerEmailVerifications.sessionId, user.sessionId), isNull(consumerEmailVerifications.consumedAt)));
+      await tx
+        .update(consumerEmailVerifications)
+        .set({ consumedAt: new Date() })
+        .where(
+          and(
+            eq(consumerEmailVerifications.sessionId, user.sessionId),
+            isNull(consumerEmailVerifications.consumedAt),
+          ),
+        );
       const expiresAt = new Date(Date.now() + 20 * 60_000);
-      const [row] = await tx.insert(consumerEmailVerifications).values({ userId: user.id, sessionId: user.sessionId, tokenHash: sha256hex(token), expiresAt }).returning({ id: consumerEmailVerifications.id });
+      const [row] = await tx
+        .insert(consumerEmailVerifications)
+        .values({
+          userId: user.id,
+          sessionId: user.sessionId,
+          tokenHash: sha256hex(token),
+          expiresAt,
+        })
+        .returning({ id: consumerEmailVerifications.id });
       return { id: row!.id, expiresAt };
     });
-    if (!issued) return c.json({ type: problemType('too-many-requests'), title: 'Too Many Requests', status: 429, detail: 'Wait one minute before requesting another verification email.' }, 429, { 'Retry-After': '60', 'Content-Type': 'application/problem+json' });
+    if (!issued)
+      return c.json(
+        {
+          type: problemType('too-many-requests'),
+          title: 'Too Many Requests',
+          status: 429,
+          detail: 'Wait one minute before requesting another verification email.',
+        },
+        429,
+        { 'Retry-After': '60', 'Content-Type': 'application/problem+json' },
+      );
     try {
-      await verification.email.send(consumerVerificationEmail({ id: issued.id, email: user.email, token, baseUrl: verification.consumerWebBaseUrl, locale: body.locale === 'es-US' ? 'es-US' : 'en-US' }));
+      await verification.email.send(
+        consumerVerificationEmail({
+          id: issued.id,
+          email: user.email,
+          token,
+          baseUrl: verification.consumerWebBaseUrl,
+          locale: body.locale === 'es-US' ? 'es-US' : 'en-US',
+        }),
+      );
     } catch {
       // Never expose provider details or include the token in an API response.
-      return problem(c, 503, 'Service Unavailable', 'The verification email could not be sent. Please try again shortly.');
+      return problem(
+        c,
+        503,
+        'Service Unavailable',
+        'The verification email could not be sent. Please try again shortly.',
+      );
     }
     return c.json({ status: 'sent', expiresAt: issued.expiresAt.toISOString() }, 202);
   });
@@ -473,21 +564,60 @@ export function registerConsumerAuthRoutes(app: OpenAPIHono<AppEnv>, verificatio
     const user = await resolveBearer(c.req.header('Authorization'));
     if (!user) return problem(c, 401, 'Unauthorized', 'A valid session token is required.');
     const body = await c.req.json<unknown>().catch(() => null);
-    if (!isRecord(body) || typeof body.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(body.token))
+    if (
+      !isRecord(body) ||
+      typeof body.token !== 'string' ||
+      !/^[A-Za-z0-9_-]{43}$/.test(body.token)
+    )
       return problem(c, 400, 'Invalid Request', 'The verification link is invalid or expired.');
     const tokenHash = sha256hex(body.token);
     const accepted = await db().transaction(async (tx) => {
       const now = new Date();
       // Lock the session first so a concurrent logout cannot be undone by confirmation.
-      const [session] = await tx.select({ id: consumerSessions.id }).from(consumerSessions).where(and(eq(consumerSessions.id, user.sessionId), eq(consumerSessions.userId, user.id), eq(consumerSessions.status, 'active'), gt(consumerSessions.expiresAt, now))).for('update');
+      const [session] = await tx
+        .select({ id: consumerSessions.id })
+        .from(consumerSessions)
+        .where(
+          and(
+            eq(consumerSessions.id, user.sessionId),
+            eq(consumerSessions.userId, user.id),
+            eq(consumerSessions.status, 'active'),
+            gt(consumerSessions.expiresAt, now),
+          ),
+        )
+        .for('update');
       if (!session) return false;
-      const [proof] = await tx.select({ id: consumerEmailVerifications.id }).from(consumerEmailVerifications).where(and(eq(consumerEmailVerifications.tokenHash, tokenHash), eq(consumerEmailVerifications.userId, user.id), eq(consumerEmailVerifications.sessionId, user.sessionId), isNull(consumerEmailVerifications.consumedAt), gt(consumerEmailVerifications.expiresAt, now))).for('update');
+      const [proof] = await tx
+        .select({ id: consumerEmailVerifications.id })
+        .from(consumerEmailVerifications)
+        .where(
+          and(
+            eq(consumerEmailVerifications.tokenHash, tokenHash),
+            eq(consumerEmailVerifications.userId, user.id),
+            eq(consumerEmailVerifications.sessionId, user.sessionId),
+            isNull(consumerEmailVerifications.consumedAt),
+            gt(consumerEmailVerifications.expiresAt, now),
+          ),
+        )
+        .for('update');
       if (!proof) return false;
-      await tx.update(consumerEmailVerifications).set({ consumedAt: now }).where(eq(consumerEmailVerifications.id, proof.id));
-      await tx.update(consumerSessions).set({ emailVerifiedAt: now, updatedAt: now }).where(eq(consumerSessions.id, session.id));
+      await tx
+        .update(consumerEmailVerifications)
+        .set({ consumedAt: now })
+        .where(eq(consumerEmailVerifications.id, proof.id));
+      await tx
+        .update(consumerSessions)
+        .set({ emailVerifiedAt: now, updatedAt: now })
+        .where(eq(consumerSessions.id, session.id));
       return true;
     });
-    if (!accepted) return problem(c, 400, 'Invalid Request', 'The verification link is invalid, expired, already used, or belongs to another login session.');
+    if (!accepted)
+      return problem(
+        c,
+        400,
+        'Invalid Request',
+        'The verification link is invalid, expired, already used, or belongs to another login session.',
+      );
     return c.json({ status: 'verified' });
   });
   // ── POST /v1/consumer-auth/register ──

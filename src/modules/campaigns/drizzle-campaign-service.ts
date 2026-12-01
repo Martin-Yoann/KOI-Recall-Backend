@@ -1,3 +1,4 @@
+import { replacementPolicySchema } from '../../contracts/replacement-fulfillment.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import type { DatabaseExecutor, DatabaseHandle } from '../../db/client.js';
@@ -13,6 +14,8 @@ import {
   campaignVersions,
   campaignTranslationRevisions,
   recallCampaigns,
+  shippingCarriers,
+  templateVersions,
 } from '../../db/schema/index.js';
 import type { CampaignView } from '../../contracts/toc.js';
 import { CampaignValidationError } from '../../shared/errors.js';
@@ -98,16 +101,29 @@ export class DrizzleCampaignService implements CampaignService {
 
     if (query.locale !== campaign.defaultLocale) {
       if (campaign.defaultLocale !== 'en-US' && campaign.defaultLocale !== 'es-US') return null;
-      const source = await this.getPublishedCampaign({ slug: query.slug, locale: campaign.defaultLocale });
+      const source = await this.getPublishedCampaign({
+        slug: query.slug,
+        locale: campaign.defaultLocale,
+      });
       if (!source) return null;
-      const [translation] = await db.select().from(campaignTranslationRevisions).where(and(
-        eq(campaignTranslationRevisions.campaignVersionId, versionId),
-        eq(campaignTranslationRevisions.locale, query.locale),
-        eq(campaignTranslationRevisions.status, 'published'),
-      )).limit(1);
+      const [translation] = await db
+        .select()
+        .from(campaignTranslationRevisions)
+        .where(
+          and(
+            eq(campaignTranslationRevisions.campaignVersionId, versionId),
+            eq(campaignTranslationRevisions.locale, query.locale),
+            eq(campaignTranslationRevisions.status, 'published'),
+          ),
+        )
+        .limit(1);
       if (translation) {
         if (translation.sourceHash !== contentHash(sourceContent(source))) return null;
-        return applyTranslation(source, translation.content, { id: translation.id, revision: translation.revision, sourceVersion: version.versionNumber });
+        return applyTranslation(source, translation.content, {
+          id: translation.id,
+          revision: translation.revision,
+          sourceVersion: version.versionNumber,
+        });
       }
     }
 
@@ -261,6 +277,7 @@ export class DrizzleCampaignService implements CampaignService {
         .select({
           id: campaignVersions.id,
           status: campaignVersions.status,
+          replacementFulfillmentPolicy: campaignVersions.replacementFulfillmentPolicy,
         })
         .from(campaignVersions)
         .where(
@@ -275,6 +292,31 @@ export class DrizzleCampaignService implements CampaignService {
         throw new CampaignValidationError('Only a draft Campaign Version can be published.');
       }
 
+      if (version.replacementFulfillmentPolicy) {
+        const policy = replacementPolicySchema.safeParse(version.replacementFulfillmentPolicy);
+        if (!policy.success)
+          throw new CampaignValidationError(
+            'Configure the replacement SKU, product name and approved quantity rule before publishing.',
+          );
+        if (policy.data.defaultCarrierCode) {
+          const [carrier] = await db
+            .select()
+            .from(shippingCarriers)
+            .where(eq(shippingCarriers.code, policy.data.defaultCarrierCode));
+          if (!carrier?.enabled)
+            throw new CampaignValidationError('The default shipping carrier is disabled.');
+        }
+        for (const key of ['replacement_shipped_v1', 'replacement_shipment_corrected_v1']) {
+          const [template] = await db
+            .select({ id: templateVersions.id })
+            .from(templateVersions)
+            .where(
+              and(eq(templateVersions.templateKey, key), eq(templateVersions.locale, 'en-US')),
+            );
+          if (!template)
+            throw new CampaignValidationError('Replacement shipment email templates are required.');
+        }
+      }
       await this.assertPublishGate(db, input, version.id, campaign.defaultLocale);
 
       const publishedAt = new Date();

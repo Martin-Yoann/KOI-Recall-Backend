@@ -1,3 +1,4 @@
+import { replacementEmailTemplates } from '../modules/replacement-fulfillment/notifications.js';
 import 'dotenv/config';
 
 import { sql } from 'drizzle-orm';
@@ -572,7 +573,7 @@ async function setupTemplates() {
   try {
     await db
       .insert(templateVersions)
-      .values(templates)
+      .values([...templates, ...replacementEmailTemplates])
       .onConflictDoUpdate({
         target: [templateVersions.templateKey, templateVersions.locale, templateVersions.version],
         set: {

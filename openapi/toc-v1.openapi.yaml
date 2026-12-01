@@ -199,6 +199,59 @@ components:
           example: Under review
           minLength: 1
           type: string
+        replacement:
+          nullable: true
+          properties:
+            fulfillmentStatus:
+              enum:
+                - pending
+                - shipped
+                - legacy_review
+              type: string
+            items:
+              items:
+                properties:
+                  name:
+                    type: string
+                  quantity:
+                    exclusiveMinimum: true
+                    minimum: 0
+                    type: integer
+                required:
+                  - name
+                  - quantity
+                type: object
+              type: array
+            shipment:
+              nullable: true
+              properties:
+                carrierCode:
+                  type: string
+                carrierName:
+                  type: string
+                shippedAt:
+                  type: string
+                trackingHomepageUrl:
+                  nullable: true
+                  type: string
+                trackingNumber:
+                  type: string
+                trackingUrl:
+                  nullable: true
+                  type: string
+              required:
+                - carrierCode
+                - carrierName
+                - trackingNumber
+                - shippedAt
+                - trackingUrl
+                - trackingHomepageUrl
+              type: object
+          required:
+            - fulfillmentStatus
+            - items
+            - shipment
+          type: object
         requestedResolution:
           description: Display name of the resolution the consumer requested; null when unavailable.
           example: Replacement

@@ -1,3 +1,4 @@
+import type { ReplacementItem, ReplacementPolicy } from '../replacement-fulfillment/types.js';
 import type { DatabaseExecutor } from '../../db/client.js';
 import type { StaffRole } from '../staff/permissions.js';
 
@@ -13,6 +14,12 @@ export type CaseResolutionStatus = 'requested' | 'approved' | 'externally_comple
 
 /** The read model returned by the module (no encrypted note payloads). */
 export interface CaseResolution {
+  workflowVersion?: string | null;
+  replacementItems?: ReplacementItem[] | null;
+  carrierCode?: string | null;
+  carrierName?: string | null;
+  shipmentId?: string | null;
+  shipmentRevision?: number;
   id: string;
   caseId: string;
   requestedType: CaseResolutionType | null;
@@ -41,6 +48,8 @@ export interface RequestResolutionInput {
   caseId: string;
   requestedType: CaseResolutionType;
   requestedRemedyOptionId: string;
+  workflowVersion?: 'no_return_v1' | null;
+  replacementPolicy?: ReplacementPolicy | null;
 }
 
 export interface ApproveResolutionInput {

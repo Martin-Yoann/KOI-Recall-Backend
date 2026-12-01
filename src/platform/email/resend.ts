@@ -17,9 +17,11 @@ export class ResendEmailAdapter implements TransactionalEmailPort {
   async send(message: TransactionalEmail): Promise<EmailSendResult> {
     const response = await this.fetchImpl(RESEND_API_URL, {
       method: 'POST',
+      signal: AbortSignal.timeout(15000),
       headers: {
         Authorization: `Bearer ${this.apiKey}`,
         'Content-Type': 'application/json',
+        'Idempotency-Key': message.messageKey,
       },
       body: JSON.stringify({
         from: this.fromAddress,

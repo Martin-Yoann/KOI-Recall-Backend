@@ -1,3 +1,4 @@
+import { readReplacementPublicView } from '../replacement-fulfillment/public-reader.js';
 import { timingSafeEqual } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 
@@ -52,6 +53,9 @@ export class DrizzleCaseStatusLookupService implements CaseStatusLookupService {
 
     const [row] = await this.db
       .select({
+        caseId: recallCases.id,
+        workflowVersion: caseResolutions.workflowVersion,
+        shipmentId: caseResolutions.shipmentId,
         publicReference: recallCases.publicReference,
         caseStatus: recallCases.status,
         updatedAt: recallCases.updatedAt,
@@ -84,6 +88,8 @@ export class DrizzleCaseStatusLookupService implements CaseStatusLookupService {
     if (!row || !secureHexEqual(emailHash, row.emailLookupHash)) return null;
 
     const mapped = mapToPublicCaseState(row.caseStatus, {
+      workflowVersion: row.workflowVersion,
+      shipmentId: row.shipmentId,
       status: row.resolutionStatus ?? null,
       requestedType: row.requestedType ?? null,
       approvedType: row.approvedType ?? null,
@@ -101,6 +107,7 @@ export class DrizzleCaseStatusLookupService implements CaseStatusLookupService {
       approvedResolution: mapped.approvedVisible
         ? resolutionDisplayName(row.approvedType ?? null)
         : null,
+      replacement: await readReplacementPublicView(this.db, row.caseId),
       lastUpdatedAt: row.updatedAt.toISOString(),
     };
   }

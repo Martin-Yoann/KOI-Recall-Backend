@@ -22,6 +22,7 @@ const timestamps = {
 };
 
 export const communicationStatusEnum = pgEnum('communication_status', [
+  'cancelled',
   'queued',
   'sending',
   'sent',
@@ -30,6 +31,7 @@ export const communicationStatusEnum = pgEnum('communication_status', [
   'failed',
 ]);
 export const outboxStatusEnum = pgEnum('outbox_status', [
+  'cancelled',
   'pending',
   'processing',
   'succeeded',

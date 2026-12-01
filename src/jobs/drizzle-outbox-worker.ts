@@ -1,8 +1,10 @@
-import { and, eq, inArray, lte, sql } from 'drizzle-orm';
+import { renderReplacementEmail } from '../modules/replacement-fulfillment/notifications.js';
+import { and, eq, inArray, lte, sql, or } from 'drizzle-orm';
 
 import type { Database } from '../db/client.js';
 import {
   campaignMessageTemplates,
+  caseResolutions,
   communications,
   outboxEvents,
   templateVersions,
@@ -43,7 +45,15 @@ export class DrizzleOutboxWorker implements OutboxWorker {
       const events = await tx
         .select({ id: outboxEvents.id })
         .from(outboxEvents)
-        .where(and(eq(outboxEvents.status, 'pending'), lte(outboxEvents.availableAt, new Date())))
+        .where(
+          or(
+            and(eq(outboxEvents.status, 'pending'), lte(outboxEvents.availableAt, new Date())),
+            and(
+              eq(outboxEvents.status, 'processing'),
+              lte(outboxEvents.lockedAt, new Date(Date.now() - 120000)),
+            ),
+          ),
+        )
         .limit(limit)
         .for('update', { skipLocked: true });
 
@@ -88,7 +98,7 @@ export class DrizzleOutboxWorker implements OutboxWorker {
     const db = this.db;
 
     const [event] = await db.select().from(outboxEvents).where(eq(outboxEvents.id, id)).limit(1);
-    if (!event) return 'failed';
+    if (!event || event.status !== 'processing') return 'failed';
 
     const payload = event.payload as EmailOutboxPayload;
     if (!payload.communicationId) {
@@ -126,8 +136,14 @@ export class DrizzleOutboxWorker implements OutboxWorker {
 
       const variables = payload.variables ?? {};
       subject = EmailRenderer.render(template.subject, variables);
-      html = EmailRenderer.render(template.htmlBody, variables);
-      text = EmailRenderer.render(template.textBody, variables);
+      const replacement =
+        template.templateKey.startsWith('replacement_') && template.templateKey.endsWith('_v1');
+      html = replacement
+        ? renderReplacementEmail(template.htmlBody, variables, true)
+        : EmailRenderer.render(template.htmlBody, variables);
+      text = replacement
+        ? renderReplacementEmail(template.textBody, variables, false)
+        : EmailRenderer.render(template.textBody, variables);
     } else {
       if (!communication.templateId) {
         await this.fail(id, event.attempts, 'template_missing');
@@ -152,6 +168,44 @@ export class DrizzleOutboxWorker implements OutboxWorker {
       text = template.textBody;
     }
 
+    const canSend = await db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(outboxEvents)
+        .where(eq(outboxEvents.id, id))
+        .for('update');
+      if (current?.status !== 'processing' || current.attempts !== event.attempts) return false;
+      if (
+        event.deduplicationKey.startsWith('replacement-shipped:') ||
+        event.deduplicationKey.startsWith('replacement-shipment-corrected:')
+      ) {
+        const [resolution] = await tx
+          .select()
+          .from(caseResolutions)
+          .where(eq(caseResolutions.caseId, event.aggregateId));
+        const latest =
+          resolution?.shipmentRevision === 1
+            ? `replacement-shipped:${resolution.shipmentId}:1`
+            : `replacement-shipment-corrected:${resolution?.shipmentId}:${resolution?.shipmentRevision}`;
+        if (latest !== event.deduplicationKey) {
+          await tx
+            .update(outboxEvents)
+            .set({ status: 'cancelled', processedAt: new Date() })
+            .where(eq(outboxEvents.id, id));
+          await tx
+            .update(communications)
+            .set({ status: 'cancelled' })
+            .where(eq(communications.id, communication.id));
+          return false;
+        }
+      }
+      await tx
+        .update(communications)
+        .set({ status: 'sending', updatedAt: new Date() })
+        .where(eq(communications.id, communication.id));
+      return true;
+    });
+    if (!canSend) return 'failed';
     const recipient = await this.crypto.decrypt({
       keyVersion: communication.recipientKeyVersion,
       value: communication.recipientEncrypted,
@@ -166,10 +220,18 @@ export class DrizzleOutboxWorker implements OutboxWorker {
     });
 
     await db.transaction(async (tx) => {
-      await tx
+      const completed = await tx
         .update(outboxEvents)
         .set({ status: 'succeeded', processedAt: new Date() })
-        .where(eq(outboxEvents.id, id));
+        .where(
+          and(
+            eq(outboxEvents.id, id),
+            eq(outboxEvents.status, 'processing'),
+            eq(outboxEvents.attempts, event.attempts),
+          ),
+        )
+        .returning({ id: outboxEvents.id });
+      if (!completed.length) return;
       await tx
         .update(communications)
         .set({
@@ -177,21 +239,51 @@ export class DrizzleOutboxWorker implements OutboxWorker {
           providerMessageId: result.providerMessageId,
           sentAt: new Date(),
         })
-        .where(eq(communications.id, communication.id));
+        .where(
+          and(
+            eq(communications.id, communication.id),
+            inArray(communications.status, ['sending', 'queued']),
+          ),
+        );
     });
     return 'succeeded';
   }
 
   private async fail(id: string, currentAttempts: number, errorCode: string): Promise<void> {
-    await this.db
-      .update(outboxEvents)
-      .set({
-        status: currentAttempts >= MAX_ATTEMPTS ? 'dead_letter' : 'pending',
-        lastErrorCode: errorCode,
-        availableAt: new Date(Date.now() + Math.min(1000 * 2 ** currentAttempts, 60_000)),
-        lockedAt: null,
-      })
-      .where(eq(outboxEvents.id, id));
+    await this.db.transaction(async (tx) => {
+      const [event] = await tx
+        .update(outboxEvents)
+        .set({
+          status: currentAttempts >= MAX_ATTEMPTS ? 'dead_letter' : 'pending',
+          lastErrorCode: errorCode,
+          availableAt: new Date(Date.now() + Math.min(1000 * 2 ** currentAttempts, 60000)),
+          lockedAt: null,
+        })
+        .where(
+          and(
+            eq(outboxEvents.id, id),
+            eq(outboxEvents.status, 'processing'),
+            eq(outboxEvents.attempts, currentAttempts),
+          ),
+        )
+        .returning();
+      if (!event) return;
+      const commId = event.payload.communicationId;
+      if (typeof commId === 'string')
+        await tx
+          .update(communications)
+          .set({
+            status: currentAttempts >= MAX_ATTEMPTS ? 'failed' : 'queued',
+            providerErrorCode: errorCode,
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(communications.id, commId),
+              inArray(communications.status, ['sending', 'queued']),
+            ),
+          );
+    });
   }
 }
 

@@ -13,6 +13,7 @@ import type { ResolutionStatus, ResolutionType } from '../workflow/policy.js';
  */
 
 export interface CaseStatusEmailContext {
+  workflowVersion?: string | null;
   caseId: string;
   caseReference: string;
   /** `case_events.id` of the recorded transition — unique per event. */
@@ -88,6 +89,12 @@ export function resolveCaseStatusEmail(
       };
     }
     case 'closed': {
+      if (
+        context.workflowVersion === 'no_return_v1' &&
+        context.approvedType === 'replacement' &&
+        context.resolutionStatus === 'externally_completed'
+      )
+        return null;
       // "Complete" wording is only truthful once the remedy was externally
       // completed; a force-closed case without one is a closure instead.
       if (context.resolutionStatus === 'externally_completed') {

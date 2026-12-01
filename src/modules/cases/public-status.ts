@@ -19,6 +19,8 @@ export type ResolutionStatus = (typeof caseResolutionStatusEnum.enumValues)[numb
  * `approvedType` are nullable for legacy rows (M1 backfill), exactly as stored.
  */
 export interface PublicResolutionInput {
+  workflowVersion?: string | null;
+  shipmentId?: string | null;
   status: ResolutionStatus | null;
   requestedType: ResolutionType | null;
   approvedType: ResolutionType | null;
@@ -89,6 +91,14 @@ export function mapToPublicCaseState(
       publicStatus = 'closed';
       break;
     case 'closed':
+      if (
+        resolution.workflowVersion === 'no_return_v1' &&
+        resolution.approvedType === 'replacement' &&
+        !resolution.shipmentId
+      ) {
+        publicStatus = 'closed';
+        break;
+      }
       // A closed case reads as "Completed" when an approval preceded it;
       // otherwise it stays a neutral closure. Externally-completed resolutions
       // surface as Completed regardless of how far the lifecycle flag moved.

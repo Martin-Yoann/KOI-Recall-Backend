@@ -1,3 +1,5 @@
+import { ZodError } from 'zod';
+import { registerReplacementRoutes } from './routes/replacement-fulfillment.js';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -139,7 +141,13 @@ export function createApp(dependencies: AppDependencies = {}) {
   // so they get a larger cap than the default JSON limit.
   app.use('/v1/consumer-auth/me', bodyLimit(768 * 1024));
   app.use('/v1/*', bodyLimit(DEFAULT_JSON_BODY_LIMIT));
-  app.use('/admin/*', bodyLimit(DEFAULT_JSON_BODY_LIMIT));
+  app.use('/admin/*', (c, next) =>
+    bodyLimit(
+      c.req.path === '/admin/replacement-shipment-imports/preview'
+        ? 4 * 1024 * 1024
+        : DEFAULT_JSON_BODY_LIMIT,
+    )(c as Context<AppEnv, string>, next),
+  );
   app.use('/webhooks/*', bodyLimit(DEFAULT_WEBHOOK_BODY_LIMIT));
 
   // T6.3 (O6): liveness no longer claims a skeleton phase; readiness checks
@@ -172,11 +180,15 @@ export function createApp(dependencies: AppDependencies = {}) {
     auditService: registry.services.audit,
     crypto: registry.platform.crypto,
   });
+  registerReplacementRoutes(app, registry, config.CRON_SECRET);
   registerCampaignRoutes(app, registry);
   registerProductCheckRoutes(app, registry);
   registerDocumentRoutes(app, registry);
   registerClaimRoutes(app, registry);
-  registerConsumerAuthRoutes(app, { email: registry.platform.email, consumerWebBaseUrl: config.CONSUMER_WEB_BASE_URL });
+  registerConsumerAuthRoutes(app, {
+    email: registry.platform.email,
+    consumerWebBaseUrl: config.CONSUMER_WEB_BASE_URL,
+  });
   registerCaseStatusLookupRoutes(app, registry);
   registerDisposalRoutes(app, registry);
   // Registers itself only when the filesystem adapter is the configured store.
@@ -205,6 +217,20 @@ export function createApp(dependencies: AppDependencies = {}) {
   );
 
   app.onError((error, context: Context<AppEnv>) => {
+    if (
+      error instanceof ZodError &&
+      /replacement|shipping-carriers|resolution\/shipment/.test(context.req.path)
+    )
+      return context.json(
+        {
+          type: problemType('validation-error'),
+          title: 'Invalid Request',
+          status: 422,
+          detail: 'The request does not satisfy the required fields.',
+          requestId: context.get('requestId'),
+        },
+        422,
+      );
     if (error instanceof NotImplementedServiceError) {
       return context.json(problem(context.get('requestId'), error.capability), 501, {
         'Content-Type': 'application/problem+json',

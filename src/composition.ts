@@ -1,6 +1,10 @@
+import { ReplacementFulfillmentService } from './modules/replacement-fulfillment/service.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { DrizzleCampaignService } from './modules/campaigns/drizzle-campaign-service.js';
-import { DrizzleTranslationService, type TranslationService } from './modules/campaigns/translation-service.js';
+import {
+  DrizzleTranslationService,
+  type TranslationService,
+} from './modules/campaigns/translation-service.js';
 import type { CampaignService } from './modules/campaigns/service.js';
 import { DrizzleCaseService } from './modules/cases/drizzle-case-service.js';
 import type { CaseService } from './modules/cases/service.js';
@@ -56,6 +60,7 @@ import type { TransactionalEmailPort } from './platform/email/port.js';
 import { NotImplementedServiceError } from './shared/errors.js';
 
 export interface ApplicationServices {
+  replacements?: ReplacementFulfillmentService;
   translations?: TranslationService;
   campaigns: CampaignService;
   productChecks: ProductCheckService;
@@ -210,6 +215,11 @@ export function createApplicationRegistry(
       ...(crypto instanceof NotImplementedCryptoAdapter
         ? {}
         : {
+            replacements: new ReplacementFulfillmentService(
+              handle,
+              crypto,
+              new DrizzleCaseResolutionService(handle, crypto, emailTrigger, consumerWebBaseUrl),
+            ),
             cases: new DrizzleCaseService({
               handle,
               crypto,

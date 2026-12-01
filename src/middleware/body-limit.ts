@@ -1,5 +1,5 @@
 import { bodyLimit as honoBodyLimit } from 'hono/body-limit';
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 
 import { problemType } from '../shared/errors.js';
 import type { AppEnv } from './request-context.js';
@@ -10,7 +10,7 @@ import type { AppEnv } from './request-context.js';
  * running byte count. Hono replays bounded chunks downstream, so JSON parsing
  * and provider webhook verification still receive the original body.
  */
-export function bodyLimit(maxBytes: number) {
+export function bodyLimit(maxBytes: number): MiddlewareHandler<AppEnv> {
   return honoBodyLimit({
     maxSize: maxBytes,
     onError: (context: Context<AppEnv>) =>

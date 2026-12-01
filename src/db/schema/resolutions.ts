@@ -1,8 +1,13 @@
+import type {
+  ReplacementPolicy,
+  ReplacementItem,
+} from '../../modules/replacement-fulfillment/types.js';
 import { sql } from 'drizzle-orm';
 import {
   check,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -86,6 +91,14 @@ export const caseResolutions = pgTable(
       onDelete: 'set null',
     }),
     completedAt: timestamp('completed_at', { withTimezone: true, mode: 'date' }),
+    replacementPolicy: jsonb('replacement_policy').$type<ReplacementPolicy>(),
+    workflowVersion: varchar('workflow_version', { length: 40 }),
+    replacementItems: jsonb('replacement_items').$type<ReplacementItem[]>(),
+    deliveryContactRevisionId: uuid('delivery_contact_revision_id'),
+    carrierCode: varchar('carrier_code', { length: 40 }),
+    carrierName: varchar('carrier_name', { length: 160 }),
+    shipmentId: uuid('shipment_id'),
+    shipmentRevision: integer('shipment_revision').notNull().default(0),
     trackingNumber: text('tracking_number'),
     shippedAt: timestamp('shipped_at', { withTimezone: true, mode: 'date' }),
     /** Optimistic concurrency token; must be > 0. */
@@ -93,6 +106,18 @@ export const caseResolutions = pgTable(
     ...timestamps,
   },
   (table) => [
+    uniqueIndex('case_resolutions_carrier_tracking_uidx')
+      .on(table.carrierCode, table.trackingNumber)
+      .where(sql`${table.workflowVersion} = 'no_return_v1' and ${table.shipmentId} is not null`),
+    check(
+      'case_resolutions_workflow_chk',
+      sql`${table.workflowVersion} is null or ${table.workflowVersion} = 'no_return_v1'`,
+    ),
+    check('case_resolutions_shipment_revision_chk', sql`${table.shipmentRevision} >= 0`),
+    check(
+      'case_resolutions_no_return_completion_chk',
+      sql`${table.workflowVersion} is distinct from 'no_return_v1' or ${table.approvedType} is distinct from 'replacement' or ${table.status} <> 'externally_completed' or (${table.shipmentId} is not null and ${table.carrierCode} is not null and ${table.carrierName} is not null and ${table.trackingNumber} is not null and ${table.shippedAt} is not null and ${table.shipmentRevision} > 0 and ${table.replacementItems} is not null and jsonb_array_length(${table.replacementItems}) > 0)`,
+    ),
     // At most one Resolution per Recall Case.
     uniqueIndex('case_resolutions_case_uidx').on(table.caseId),
     index('case_resolutions_approved_idx').on(table.approvedType, table.status, table.approvedAt),

@@ -1,4 +1,17 @@
-import { eq } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  replacementPolicySchema,
+  deliveryContactSchema,
+  replacementItemsSchema,
+  trackingNumberSchema,
+} from '../../contracts/replacement-fulfillment.js';
+import { evaluateReplacement, manifestDigest } from '../replacement-fulfillment/policy.js';
+import {
+  buildCarrierTrackingUrl,
+  buildCarrierHomepageUrl,
+} from '../replacement-fulfillment/tracking-link.js';
+import type { ReplacementItem, ShipmentWriteResult } from '../replacement-fulfillment/types.js';
+import { and, eq, sql } from 'drizzle-orm';
 
 import type { DatabaseExecutor, DatabaseHandle } from '../../db/client.js';
 import {
@@ -6,6 +19,13 @@ import {
   caseEvents,
   caseResolutions,
   recallCases,
+  caseConsumers,
+  campaignVersions,
+  replacementDeliveryContactRevisions,
+  shippingCarriers,
+  idempotencyRecords,
+  communications,
+  outboxEvents,
 } from '../../db/schema/index.js';
 import type { SensitiveDataCryptoPort } from '../../platform/crypto/port.js';
 import type { EmailTriggerService } from '../communications/email-trigger-service.js';
@@ -63,6 +83,12 @@ export function resolutionTypeForRemedyCode(remedyCode: string): CaseResolutionT
 
 function toCaseResolution(row: typeof caseResolutions.$inferSelect): CaseResolution {
   return {
+    workflowVersion: row.workflowVersion,
+    replacementItems: row.replacementItems,
+    carrierCode: row.carrierCode,
+    carrierName: row.carrierName,
+    shipmentId: row.shipmentId,
+    shipmentRevision: row.shipmentRevision,
     id: row.id,
     caseId: row.caseId,
     requestedType: row.requestedType,
@@ -94,6 +120,7 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
     private readonly handle: DatabaseHandle,
     private readonly crypto: SensitiveDataCryptoPort,
     private readonly emailTrigger?: EmailTriggerService,
+    private readonly consumerWebBaseUrl = 'https://www.koiimprtinc.com',
   ) {}
 
   async requestFromSubmission(tx: DatabaseExecutor, input: RequestResolutionInput): Promise<void> {
@@ -101,6 +128,8 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
       caseId: input.caseId,
       requestedType: input.requestedType,
       requestedRemedyOptionId: input.requestedRemedyOptionId,
+      workflowVersion: input.workflowVersion ?? null,
+      replacementPolicy: input.replacementPolicy ?? null,
       status: 'requested',
       version: 1,
     });
@@ -119,6 +148,8 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
       this.assertVersion(locked.version, input.expectedVersion);
       this.assertStatus(locked.status, 'requested', 'approved');
 
+      if (locked.workflowVersion === 'no_return_v1' && input.type !== 'replacement')
+        throw new ClaimValidationError('This campaign supports replacement only.');
       const resolutionType: CaseResolutionType = input.type;
       let refundAmountMinor: number | null = null;
       let currency: string | null = null;
@@ -215,6 +246,8 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
     return this.handle.transaction(async (tx) => {
       const locked = await this.lockForUpdate(tx, input.caseId);
       this.assertVersion(locked.version, input.expectedVersion);
+      if (locked.workflowVersion === 'no_return_v1' && locked.approvedType === 'replacement')
+        throw new ClaimValidationError('Record the complete replacement shipment instead.');
       this.assertStatus(locked.status, 'approved', 'externally_completed');
 
       const [updated] = await tx
@@ -293,6 +326,10 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
     return this.handle.transaction(async (tx) => {
       const locked = await this.lockForUpdate(tx, input.caseId);
       this.assertVersion(locked.version, input.expectedVersion);
+      if (locked.workflowVersion === 'no_return_v1')
+        throw new ClaimValidationError(
+          'Use the replacement fulfillment shipment form with carrier and idempotency key.',
+        );
       this.assertStatus(locked.status, 'approved', 'record a shipment');
       if (locked.approvedType !== 'replacement') {
         throw new ClaimValidationError(
@@ -408,6 +445,492 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
       .where(eq(caseResolutions.caseId, caseId))
       .limit(1);
     return row ? toCaseResolution(row) : null;
+  }
+
+  async readEffectiveDeliveryContact(
+    tx: DatabaseExecutor,
+    caseId: string,
+  ): Promise<{ contact: unknown; contactRevisionId: string | null }> {
+    const [r] = await tx.select().from(caseResolutions).where(eq(caseResolutions.caseId, caseId));
+    if (r?.deliveryContactRevisionId) {
+      const [revision] = await tx
+        .select()
+        .from(replacementDeliveryContactRevisions)
+        .where(
+          and(
+            eq(replacementDeliveryContactRevisions.id, r.deliveryContactRevisionId),
+            eq(replacementDeliveryContactRevisions.resolutionId, r.id),
+          ),
+        );
+      if (!revision) throw new DataIntegrityError('Delivery revision is missing.');
+      return {
+        contact: JSON.parse(
+          await this.crypto.decrypt({
+            value: revision.encryptedContact,
+            keyVersion: revision.keyVersion,
+          }),
+        ) as unknown,
+        contactRevisionId: revision.id,
+      };
+    }
+    const [c] = await tx.select().from(caseConsumers).where(eq(caseConsumers.caseId, caseId));
+    if (!c) return { contact: null, contactRevisionId: null };
+    const decrypt = (value: string) => this.crypto.decrypt({ value, keyVersion: c.keyVersion });
+    const [firstName, lastName, phone, address] = await Promise.all([
+      decrypt(c.firstNameEncrypted),
+      decrypt(c.lastNameEncrypted),
+      c.phoneEncrypted ? decrypt(c.phoneEncrypted) : Promise.resolve(''),
+      decrypt(c.addressEncrypted),
+    ]);
+    return {
+      contact: { firstName, lastName, phone, address: JSON.parse(address) as unknown },
+      contactRevisionId: null,
+    };
+  }
+
+  async adoptVerifiedLegacy(
+    tx: DatabaseExecutor,
+    input: {
+      caseId: string;
+      policyVersionId: string;
+      expectedVersion: number;
+      reason: string;
+      actorUserId: string;
+      actorRole: StaffRole;
+    },
+  ) {
+    const [c] = await tx
+      .select()
+      .from(recallCases)
+      .where(eq(recallCases.id, input.caseId))
+      .for('update');
+    if (!c) throw new ResourceNotFoundError('Case not found.');
+    const r = await this.lockForUpdate(tx, c.id);
+    this.assertVersion(r.version, input.expectedVersion);
+    if (
+      r.workflowVersion ||
+      r.shipmentId ||
+      r.trackingNumber ||
+      r.status !== 'approved' ||
+      r.approvedType !== 'replacement' ||
+      c.status !== 'approved'
+    )
+      throw new ClaimValidationError(
+        'Only verified approved unshipped legacy replacements can be enrolled. Incomplete historical shipment facts require manual review.',
+      );
+    const [version] = await tx
+      .select()
+      .from(campaignVersions)
+      .where(
+        and(
+          eq(campaignVersions.id, input.policyVersionId),
+          eq(campaignVersions.campaignId, c.campaignId),
+          eq(campaignVersions.status, 'published'),
+        ),
+      )
+      .for('share');
+    if (!version)
+      throw new ClaimValidationError(
+        'Select a published replacement policy from the same campaign.',
+      );
+    const policy = replacementPolicySchema.parse(version.replacementFulfillmentPolicy);
+    const reason = await this.crypto.encrypt(input.reason);
+    const now = new Date();
+    const [updated] = await tx
+      .update(caseResolutions)
+      .set({
+        workflowVersion: 'no_return_v1',
+        replacementPolicy: policy,
+        replacementItems: null,
+        version: r.version + 1,
+        updatedAt: now,
+      })
+      .where(eq(caseResolutions.id, r.id))
+      .returning();
+    await tx.update(recallCases).set({ updatedAt: now }).where(eq(recallCases.id, c.id));
+    await tx.insert(caseEvents).values({
+      caseId: c.id,
+      eventType: 'replacement.legacy.verified_enrollment',
+      actorType: 'staff',
+      actorId: input.actorUserId,
+      data: {
+        policyVersionId: version.id,
+        reasonEncrypted: reason.value,
+        reasonKeyVersion: reason.keyVersion,
+      },
+    });
+    await this.recordAudit(
+      tx,
+      input.actorUserId,
+      input.actorRole,
+      'replacement.legacy.enroll',
+      c.id,
+      r.id,
+      { campaignVersionId: version.id },
+    );
+    return toCaseResolution(updated!);
+  }
+
+  async updateReplacementDetails(input: {
+    caseId: string;
+    expectedVersion: number;
+    actorUserId: string;
+    actorRole: StaffRole;
+    items?: ReplacementItem[];
+    contact?: unknown;
+    reason?: string;
+  }) {
+    return this.handle.transaction(async (tx) => {
+      const [c] = await tx
+        .select()
+        .from(recallCases)
+        .where(eq(recallCases.id, input.caseId))
+        .for('update');
+      const r = await this.lockForUpdate(tx, input.caseId);
+      this.assertVersion(r.version, input.expectedVersion);
+      if (
+        !c ||
+        c.status !== 'approved' ||
+        r.workflowVersion !== 'no_return_v1' ||
+        r.status !== 'approved' ||
+        r.approvedType !== 'replacement' ||
+        r.shipmentId
+      )
+        throw new ClaimValidationError('Only approved unshipped replacements can be edited.');
+      let contactRevisionId = r.deliveryContactRevisionId;
+      let items = r.replacementItems;
+      if (input.items) {
+        items = replacementItemsSchema.parse(input.items);
+        if (
+          !r.replacementPolicy?.replacementSku ||
+          items[0]!.replacementSku !== r.replacementPolicy.replacementSku ||
+          items[0]!.replacementName !== r.replacementPolicy.replacementName
+        )
+          throw new ClaimValidationError(
+            'The replacement product must match the policy captured at submission.',
+          );
+      }
+      if (input.contact) {
+        const contact = deliveryContactSchema.parse(input.contact);
+        if (!input.reason?.trim() || input.reason.trim().length < 10)
+          throw new ClaimValidationError(
+            'Provide a delivery correction reason of at least 10 characters.',
+          );
+        const [encrypted, reason] = await Promise.all([
+          this.crypto.encrypt(JSON.stringify(contact)),
+          this.crypto.encrypt(input.reason.trim()),
+        ]);
+        const [revision] = await tx
+          .insert(replacementDeliveryContactRevisions)
+          .values({
+            resolutionId: r.id,
+            revision: r.version + 1,
+            encryptedContact: encrypted.value,
+            keyVersion: encrypted.keyVersion,
+            encryptedReason: reason.value,
+            actorUserId: input.actorUserId,
+          })
+          .returning();
+        contactRevisionId = revision!.id;
+      }
+      const now = new Date();
+      const [updated] = await tx
+        .update(caseResolutions)
+        .set({
+          replacementItems: items,
+          deliveryContactRevisionId: contactRevisionId,
+          version: r.version + 1,
+          updatedAt: now,
+        })
+        .where(eq(caseResolutions.id, r.id))
+        .returning();
+      await tx.update(recallCases).set({ updatedAt: now }).where(eq(recallCases.id, c.id));
+      await tx.insert(caseEvents).values({
+        caseId: c.id,
+        eventType: input.contact
+          ? 'replacement.delivery_contact.corrected'
+          : 'replacement.items.confirmed',
+        actorType: 'staff',
+        actorId: input.actorUserId,
+        data: { version: r.version + 1, ...(items ? { items } : {}), contactRevisionId },
+      });
+      await this.recordAudit(
+        tx,
+        input.actorUserId,
+        input.actorRole,
+        'replacement.details.update',
+        c.id,
+        r.id,
+        {
+          fields: input.contact ? ['deliveryContact'] : ['replacementItems'],
+          quantity: items?.[0]?.quantity,
+        },
+      );
+      return toCaseResolution(updated!);
+    });
+  }
+
+  async recordReplacementShipmentInTransaction(
+    tx: DatabaseExecutor,
+    input: {
+      caseId: string;
+      carrierCode: string;
+      trackingNumber: string;
+      shippedAt?: Date;
+      expectedVersion: number;
+      manifestDigest?: string;
+      actorUserId: string;
+      actorRole: StaffRole;
+      correctionReason?: string;
+      idempotencyKey?: string;
+    },
+  ): Promise<ShipmentWriteResult> {
+    const [c] = await tx
+      .select()
+      .from(recallCases)
+      .where(eq(recallCases.id, input.caseId))
+      .for('update');
+    if (!c) throw new ResourceNotFoundError('Case not found.');
+    const r = await this.lockForUpdate(tx, input.caseId);
+    if (r.workflowVersion !== 'no_return_v1' || r.approvedType !== 'replacement')
+      throw new ClaimValidationError('This replacement is not enrolled in the new workflow.');
+    const tracking = trackingNumberSchema.parse(input.trackingNumber);
+    const correction = Boolean(input.correctionReason);
+    const endpoint = `replacement-${correction ? 'correct' : 'ship'}:${input.actorUserId}:${c.id}`;
+    const keyHash = input.idempotencyKey
+      ? createHash('sha256').update(input.idempotencyKey).digest('hex')
+      : null;
+    const requestHash = createHash('sha256')
+      .update(
+        JSON.stringify({
+          carrierCode: input.carrierCode,
+          trackingNumber: tracking,
+          shippedAt: input.shippedAt?.toISOString() ?? null,
+          correctionReason: input.correctionReason ?? null,
+        }),
+      )
+      .digest('hex');
+    if (keyHash) {
+      const [saved] = await tx
+        .select()
+        .from(idempotencyRecords)
+        .where(
+          and(eq(idempotencyRecords.endpoint, endpoint), eq(idempotencyRecords.keyHash, keyHash)),
+        );
+      if (saved) {
+        if (saved.requestHash !== requestHash)
+          throw new ClaimConflictError(
+            'The idempotency key was already used for different shipment data.',
+          );
+        return saved.responseBody as unknown as ShipmentWriteResult;
+      }
+    }
+    const shippedAt =
+      input.shippedAt ??
+      (r.shipmentId && r.carrierCode === input.carrierCode && r.trackingNumber === tracking
+        ? r.shippedAt!
+        : new Date());
+    if (!Number.isFinite(shippedAt.getTime()) || shippedAt.getTime() > Date.now())
+      throw new ClaimValidationError('Shipment date must not be in the future.');
+    if (
+      r.shipmentId &&
+      r.carrierCode === input.carrierCode &&
+      r.trackingNumber === tracking &&
+      r.shippedAt?.getTime() === shippedAt.getTime()
+    ) {
+      const unchanged: ShipmentWriteResult = {
+        outcome: 'unchanged',
+        resolution: toCaseResolution(r),
+        shipmentId: r.shipmentId,
+        shipmentRevision: r.shipmentRevision,
+      };
+      if (keyHash)
+        await tx.insert(idempotencyRecords).values({
+          endpoint,
+          keyHash,
+          requestHash,
+          statusCode: 200,
+          responseBody: unchanged as unknown as Record<string, unknown>,
+          caseId: c.id,
+          expiresAt: new Date(Date.now() + 30 * 86400000),
+        });
+      return unchanged;
+    }
+    this.assertVersion(r.version, input.expectedVersion);
+    if (correction) {
+      if (
+        !r.shipmentId ||
+        r.status !== 'externally_completed' ||
+        input.correctionReason!.trim().length < 10
+      )
+        throw new ClaimValidationError(
+          'A shipped replacement and a correction reason are required.',
+        );
+    } else if (r.shipmentId)
+      throw new ClaimConflictError('Shipment already recorded. Use a correction.');
+    const contact = await this.readEffectiveDeliveryContact(tx, c.id);
+    if (
+      input.manifestDigest &&
+      input.manifestDigest !== manifestDigest(r.replacementItems, r.deliveryContactRevisionId)
+    )
+      throw new ClaimConflictError('Replacement details changed after preview.');
+    const eligibility = evaluateReplacement({
+      ...r,
+      caseStatus: c.status,
+      contactValid: deliveryContactSchema.safeParse(contact.contact).success,
+    });
+    if (!correction && !eligibility.shippable)
+      throw new ClaimValidationError(
+        `Replacement is not ready: ${eligibility.blockers.join(', ')}.`,
+      );
+    const [carrier] = await tx
+      .select()
+      .from(shippingCarriers)
+      .where(eq(shippingCarriers.code, input.carrierCode))
+      .for('share');
+    if (!carrier?.enabled) throw new ClaimValidationError('Choose an enabled shipping carrier.');
+    // Serialize number ownership even when two different case rows are locked.
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${carrier.code + ':' + tracking}, 0))`,
+    );
+    const [existing] = await tx
+      .select({ id: caseResolutions.id })
+      .from(caseResolutions)
+      .where(
+        and(
+          eq(caseResolutions.carrierCode, carrier.code),
+          eq(caseResolutions.trackingNumber, tracking),
+          sql`${caseResolutions.shipmentId} is not null`,
+          sql`${caseResolutions.caseId} <> ${c.id}`,
+        ),
+      );
+    if (existing)
+      throw new ClaimConflictError('This carrier and tracking number belong to another case.');
+    const shipmentId = r.shipmentId ?? randomUUID();
+    const shipmentRevision = r.shipmentRevision + 1;
+    const now = new Date();
+    if (correction) {
+      const oldKey =
+        r.shipmentRevision === 1
+          ? `replacement-shipped:${shipmentId}:1`
+          : `replacement-shipment-corrected:${shipmentId}:${r.shipmentRevision}`;
+      const oldEvents = await tx
+        .select()
+        .from(outboxEvents)
+        .where(eq(outboxEvents.deduplicationKey, oldKey))
+        .for('update');
+      for (const old of oldEvents) {
+        if (old.status === 'pending' || old.status === 'dead_letter') {
+          await tx
+            .update(outboxEvents)
+            .set({ status: 'cancelled', processedAt: now })
+            .where(eq(outboxEvents.id, old.id));
+          await tx
+            .update(communications)
+            .set({ status: 'cancelled', updatedAt: now })
+            .where(eq(communications.messageKey, oldKey));
+        }
+      }
+    }
+    const [updated] = await tx
+      .update(caseResolutions)
+      .set({
+        carrierCode: carrier.code,
+        carrierName: carrier.name,
+        trackingNumber: tracking,
+        shippedAt,
+        shipmentId,
+        shipmentRevision,
+        status: 'externally_completed',
+        completedByStaffUserId: input.actorUserId,
+        completedAt: r.completedAt ?? now,
+        version: r.version + 1,
+        updatedAt: now,
+      })
+      .where(eq(caseResolutions.id, r.id))
+      .returning();
+    await tx.update(recallCases).set({ updatedAt: now }).where(eq(recallCases.id, c.id));
+    const reason = input.correctionReason
+      ? await this.crypto.encrypt(input.correctionReason)
+      : null;
+    await tx.insert(caseEvents).values({
+      caseId: c.id,
+      eventType: correction ? 'replacement.shipment.corrected' : 'replacement.shipped',
+      actorType: 'staff',
+      actorId: input.actorUserId,
+      data: {
+        shipmentId,
+        shipmentRevision,
+        carrierCode: carrier.code,
+        carrierName: carrier.name,
+        trackingNumber: tracking,
+        shippedAt: shippedAt.toISOString(),
+        ...(correction
+          ? {
+              previous: {
+                carrierCode: r.carrierCode,
+                trackingNumber: r.trackingNumber,
+                shippedAt: r.shippedAt?.toISOString(),
+              },
+              reasonEncrypted: reason!.value,
+              reasonKeyVersion: reason!.keyVersion,
+            }
+          : {}),
+      },
+    });
+    await this.recordAudit(
+      tx,
+      input.actorUserId,
+      input.actorRole,
+      correction ? 'replacement.shipment.correct' : 'replacement.shipment.write',
+      c.id,
+      r.id,
+      { trackingNumber: tracking, quantity: r.replacementItems?.[0]?.quantity },
+    );
+    if (!this.emailTrigger)
+      throw new DataIntegrityError('Transactional shipment notifications are not configured.');
+    await this.emailTrigger.trigger(tx, {
+      caseId: c.id,
+      templateKey: correction ? 'replacement_shipment_corrected_v1' : 'replacement_shipped_v1',
+      locale: c.locale,
+      variables: {
+        caseReference: c.publicReference,
+        replacementItemsText: (r.replacementItems ?? [])
+          .map((i) => `${i.replacementName} x ${i.quantity}`)
+          .join('; '),
+        carrierName: carrier.name,
+        trackingNumber: tracking,
+        shippedAtText: shippedAt.toISOString(),
+        trackingUrl: buildCarrierTrackingUrl(carrier, tracking) ?? '',
+        trackingHomepageUrl: buildCarrierHomepageUrl(carrier) ?? '',
+        actionUrl: `${this.consumerWebBaseUrl}/lookup?caseReference=${encodeURIComponent(c.publicReference)}`,
+        noReturnText:
+          c.locale === 'es-US'
+            ? 'No es necesario devolver el producto anterior.'
+            : 'You do not need to return your old product.',
+      },
+      deduplicationKey: correction
+        ? `replacement-shipment-corrected:${shipmentId}:${shipmentRevision}`
+        : `replacement-shipped:${shipmentId}:1`,
+      eventType: 'replacement.shipment.requested',
+    });
+    const result: ShipmentWriteResult = {
+      outcome: 'recorded',
+      resolution: toCaseResolution(updated!),
+      shipmentId,
+      shipmentRevision,
+    };
+    if (keyHash)
+      await tx.insert(idempotencyRecords).values({
+        endpoint,
+        keyHash,
+        requestHash,
+        statusCode: 200,
+        responseBody: result as unknown as Record<string, unknown>,
+        caseId: c.id,
+        expiresAt: new Date(Date.now() + 30 * 86400000),
+      });
+    return result;
   }
 
   private async lockForUpdate(
