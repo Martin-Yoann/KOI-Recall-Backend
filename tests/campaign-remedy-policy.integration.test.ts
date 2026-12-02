@@ -70,8 +70,7 @@ describe.skipIf(!enabled)(
     const actors = { reviewer: randomUUID(), admin: randomUUID(), owner: randomUUID() };
     const cases: Array<{ id: string; ref: string }> = [];
     let exportOwner: StaffPrincipal;
-    let createdOwner = false,
-      createdPolicy = false;
+    let createdPolicy = false;
     const exportAuditIds: string[] = [];
     const carrier = `joint-${randomBytes(4).toString('hex')}`;
     const slug = `joint-${randomBytes(6).toString('hex')}`;
@@ -108,7 +107,6 @@ describe.skipIf(!enabled)(
             })
             .returning()
         )[0]!;
-      createdOwner = !existingOwner;
       exportOwner = {
         userId: owner.id,
         role: 'ADMIN',
@@ -210,8 +208,8 @@ describe.skipIf(!enabled)(
         await handle.db
           .delete(adminAuditEvents)
           .where(inArray(adminAuditEvents.id, exportAuditIds));
-      if (createdOwner)
-        await handle.db.delete(staffUsers).where(eq(staffUsers.id, exportOwner.userId));
+      // The protected Owner is a database-wide fixture. Keep it until the disposable
+      // test database is dropped; production identity protections also apply in CI.
       if (createdPolicy)
         await handle.db.delete(staffAccessPolicy).where(eq(staffAccessPolicy.id, 1));
       await handle.close();
