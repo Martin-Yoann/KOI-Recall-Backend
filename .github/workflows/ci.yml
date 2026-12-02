@@ -44,6 +44,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Default Vitest (unit + HTTP)
         run: pnpm test
+      - name: Replacement scheduler runner
+        run: node --test scripts/run-replacement-jobs.check.mjs
 
   postgres-gate:
     name: PostgreSQL integration gate
