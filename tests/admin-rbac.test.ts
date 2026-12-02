@@ -211,6 +211,13 @@ function makeAdminFake(): AdminService & { detailTierByRef: Map<string, 'masked'
           : 'masked';
       detailTierByRef.set(caseReference, tier);
       return {
+        resolutionPolicy: {
+          campaignVersionId: '00000000-0000-4000-8000-000000000001',
+          status: 'blocked',
+          allowedApprovalTypes: [],
+          blockingReason: 'campaign_remedy_unavailable',
+          reviewReason: null,
+        },
         caseReference,
         status: 'submitted',
         subtype: 'standard',
@@ -1472,6 +1479,29 @@ describe('Owner-managed configurable access', () => {
     };
   }
 
+  it('allows an export-only custom role to read runtime configuration without queue access', async () => {
+    const { app, staff, headers } = await fixture();
+    const owner = await headers(OWNER_EMAIL);
+    const current = await staff.getAccessPolicy!();
+    current.roles.role_finance = { name: 'Finance export only', permissions: ['case.export'] };
+    const save = await app.request('/admin/access', {
+      method: 'PUT',
+      headers: owner,
+      body: JSON.stringify(current),
+    });
+    expect(save.status).toBe(200);
+    const worker = [...staff.users.values()].find((user) => user.email === 'worker@example.com')!;
+    worker.accessRoleIds = ['role_finance'];
+    const session = await headers(worker.email);
+    const access = await app.request('/admin/access', { headers: session });
+    expect(access.status).toBe(200);
+    expect(await access.json()).toMatchObject({
+      permissions: ['case.export'],
+      operationalConfig: { refundExportCreationEnabled: false },
+    });
+    expect((await app.request('/admin/cases', { headers: session })).status).toBe(403);
+  });
+
   it('exposes uncached read-only runtime configuration independently of permission edits', async () => {
     const { app, staff, headers } = await fixture();
     const owner = await headers(OWNER_EMAIL);
@@ -1495,7 +1525,8 @@ describe('Owner-managed configurable access', () => {
     });
     expect(await staff.getAccessPolicy!()).not.toHaveProperty('operationalConfig');
     expect(
-      (await app.request('/admin/access', { headers: { 'X-Admin-Key': ADMIN_KEY } })).status,
+      (await app.request('/admin/access', { headers: { Authorization: `Bearer ${ADMIN_KEY}` } }))
+        .status,
     ).not.toBe(200);
     const enabled = await fixture(true);
     expect(

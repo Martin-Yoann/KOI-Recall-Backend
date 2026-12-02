@@ -9,6 +9,7 @@ import { DrizzleCaseResolutionService } from '../src/modules/resolutions/drizzle
 import { RefundExportService } from '../src/modules/refund-exports/service.js';
 import { NodeSensitiveDataCrypto } from '../src/platform/crypto/node-sensitive-data-crypto.js';
 import { evaluate } from '../src/modules/workflow/policy.js';
+import { PERMISSION_NAMES } from '../src/modules/staff/access-policy.js';
 import { loadConfig } from '../src/config/env.js';
 import type { DatabaseExecutor, DatabaseHandle } from '../src/db/client.js';
 
@@ -68,6 +69,9 @@ describe('campaign-pinned approval policy', () => {
         },
       }).allowedActions,
     ).toEqual(['resolution:cancel']);
+  });
+  it('uses a neutral default export permission label', () => {
+    expect(PERMISSION_NAMES['case.export']).toBe('Export cases');
   });
   it('requires an explicit valid string to enable refund creation', () => {
     expect(loadConfig({}).REFUND_EXPORTS_ENABLED).toBe(false);

@@ -379,7 +379,7 @@ export interface AdminCampaignSummary {
 
 /** Full case detail (ADR-0004 B8), with PII tier decided by the viewer's role. */
 export interface AdminCaseDetail {
-  resolutionPolicy?: ResolutionPolicy;
+  resolutionPolicy: ResolutionPolicy;
   caseReference: string;
   status: string;
   subtype: string;

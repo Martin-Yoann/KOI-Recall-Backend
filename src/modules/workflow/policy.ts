@@ -69,6 +69,9 @@ export interface WorkflowSnapshot {
 export const BLOCKING_REASONS = {
   RESOLUTION_NOT_EXTERNALLY_COMPLETED: 'resolution_not_externally_completed',
   REPORTABILITY_PENDING: 'reportability_pending',
+  CAMPAIGN_REMEDY_UNAVAILABLE: 'campaign_remedy_unavailable',
+  UNSUPPORTED_CAMPAIGN_REMEDY: 'unsupported_campaign_remedy',
+  RESOLUTION_POLICY_REVIEW_REQUIRED: 'resolution_policy_review_required',
 } as const;
 
 /** Stable consumer-facing statuses (ADR redesign §9.9). */
@@ -283,7 +286,9 @@ function approvalBlock(state: WorkflowCaseState): string | null {
   if (state.resolution?.status !== 'requested') return null;
   return (
     state.resolutionPolicy?.blockingReason ??
-    state.resolutionPolicy?.reviewReason ??
+    (state.resolutionPolicy?.reviewReason
+      ? BLOCKING_REASONS.RESOLUTION_POLICY_REVIEW_REQUIRED
+      : null) ??
     (!state.resolutionPolicy ||
     state.resolutionPolicy.status !== 'ready' ||
     !state.resolutionPolicy.allowedApprovalTypes.length
@@ -348,7 +353,7 @@ export function evaluate(state: WorkflowCaseState): WorkflowSnapshot {
   const block = approvalBlock(state);
   const types = state.resolutionPolicy?.allowedApprovalTypes ?? [];
   const nextAction = block
-    ? 'Verify the campaign remedy configuration and resolution type before approval.'
+    ? 'Verify the campaign remedy configuration and the recorded request before approval.'
     : stageKey(state) === 'resolution_approval' && types.length === 1
       ? `Approve a ${types[0] === 'replacement' ? 'Replacement' : 'Refund'} resolution.`
       : rule.nextAction;

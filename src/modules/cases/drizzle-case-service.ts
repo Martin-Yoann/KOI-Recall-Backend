@@ -41,10 +41,8 @@ import {
 import { DrizzleCampaignSnapshotReader } from '../product-identification/drizzle-snapshot-reader.js';
 import { identify } from '../product-identification/policy.js';
 import { hashDraftToken } from '../claim-drafts/tokens.js';
-import {
-  DrizzleCaseResolutionService,
-  resolutionTypeForRemedyCode,
-} from '../resolutions/drizzle-case-resolution-service.js';
+import { DrizzleCaseResolutionService } from '../resolutions/drizzle-case-resolution-service.js';
+import { resolutionTypeForRemedyCode } from '../resolutions/campaign-remedy-policy.js';
 import type { CaseResolutionService } from '../resolutions/service.js';
 import { assertIncidentDetailsCompleteness } from './incident-strictness.js';
 import {

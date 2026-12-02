@@ -413,3 +413,39 @@ describe('CaseWorkflowPolicy — escalation is a second axis, not a rival status
     }
   });
 });
+
+describe('joint acceptance: policy blocker vocabulary', () => {
+  it('keeps the stable review reason and public status identical for the same recorded facts', () => {
+    const base = state({
+      caseStatus: 'approved',
+      resolution: resolution({ status: 'requested', requestedType: 'refund' }),
+    });
+    const ready = {
+      campaignVersionId: 'pinned',
+      status: 'ready' as const,
+      allowedApprovalTypes: ['replacement'] as Array<'replacement' | 'refund'>,
+      blockingReason: null,
+      reviewReason: 'requested_type_mismatch' as const,
+    };
+    const review = evaluate({ ...base, resolutionPolicy: ready });
+    expect(review.allowedActions).not.toContain('resolution:approve');
+    expect(review.blockingReasons).toContain(BLOCKING_REASONS.RESOLUTION_POLICY_REVIEW_REQUIRED);
+    expect(review.nextAction).toBe(
+      'Verify the campaign remedy configuration and the recorded request before approval.',
+    );
+    expect(review.publicStatus).toBe(evaluate(base).publicStatus);
+    const blocked = evaluate({
+      ...base,
+      resolutionPolicy: {
+        ...ready,
+        status: 'blocked',
+        allowedApprovalTypes: [],
+        blockingReason: 'unsupported_campaign_remedy',
+      },
+    });
+    expect(blocked.blockingReasons).toContain(BLOCKING_REASONS.UNSUPPORTED_CAMPAIGN_REMEDY);
+    expect(blocked.blockingReasons).not.toContain(
+      BLOCKING_REASONS.RESOLUTION_POLICY_REVIEW_REQUIRED,
+    );
+  });
+});

@@ -192,7 +192,7 @@ export class DrizzleAdminService implements AdminService {
       filterConditions.push(
         or(
           sql`lower(${recallCases.publicReference}) like ${term}`,
-          sql`lower(${recallCases.subtype}) like ${term}`,
+          sql`lower(${recallCases.subtype}::text) like ${term}`,
         ),
       );
     }
@@ -683,6 +683,8 @@ export class DrizzleAdminService implements AdminService {
     // get inside `incident.reportability`.
     const caseReportability = incident ? null : await this.caseReviewFor(caseRow.id);
     const campaign = await this.campaignFor(caseRow.campaignVersionId, caseRow.locale);
+    const resolutionPolicy = await readResolutionPolicy(db, caseRow.id);
+    const resolution = this.resolutions ? await this.resolutions.getForCase(caseRow.id) : null;
     return {
       caseReference: caseRow.publicReference,
       status: caseRow.status,
@@ -697,11 +699,13 @@ export class DrizzleAdminService implements AdminService {
       incident,
       ...(caseReportability ? { reportability: caseReportability } : {}),
       consumer,
-      resolutionPolicy: await readResolutionPolicy(db, caseRow.id),
-      resolution: this.resolutions ? await this.resolutions.getForCase(caseRow.id) : null,
+      resolutionPolicy,
+      resolution,
       workflow: await this.workflowFor(
         caseRow,
         incident?.reportability?.status ?? caseReportability?.status ?? null,
+        resolutionPolicy,
+        this.resolutions ? resolution : undefined,
       ),
       disposalTaskId: await db
         .select({ id: disposalTasks.id })
