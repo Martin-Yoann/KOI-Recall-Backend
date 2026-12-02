@@ -218,7 +218,10 @@ export class DrizzleDisposalService implements DisposalService {
         and(
           eq(disposalInstructionVersions.campaignVersionId, input.campaignVersionId),
           eq(disposalInstructionVersions.status, 'approved'),
-          inArray(disposalInstructionVersions.locale, [input.locale ?? defaultLocale, defaultLocale]),
+          inArray(disposalInstructionVersions.locale, [
+            input.locale ?? defaultLocale,
+            defaultLocale,
+          ]),
           eq(disposalInstructionApprovals.authorizesConsumerDisposal, true),
           isNull(disposalInstructionApprovals.withdrawnAt),
         ),

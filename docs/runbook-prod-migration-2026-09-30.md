@@ -31,14 +31,14 @@ is missing 6 of 27 local migrations:
 
 ## 2. 前置审计(只读,全绿)
 
-| 检查 | 结果 | 判定 |
-|---|---|---|
-| 六项"半应用检测"(枚举/表/列/索引是否已存在) | 全部 false | 无手动改库痕迹,可整批按序应用 |
-| 数据规模 | 37 案件 / 7 审查 / 7 事故 / 1 处置声明 | 极小,迁移秒级 |
-| 0026 回填:悬空 incident_id | 0 | 回填全量,`SET NOT NULL` 不会失败 |
-| 0026 回填:同 case 重复 review 组数 | 0 | 唯一索引可建 |
-| 0027:同 task 重复声明组数 / task_id 空值 | 0 / 0 | 唯一索引可建 |
-| 0024:filed 行缺 cpsc_reference/filed_at | 0 | NOT VALID 不校验历史行 |
+| 检查                                        | 结果                                   | 判定                             |
+| ------------------------------------------- | -------------------------------------- | -------------------------------- |
+| 六项"半应用检测"(枚举/表/列/索引是否已存在) | 全部 false                             | 无手动改库痕迹,可整批按序应用    |
+| 数据规模                                    | 37 案件 / 7 审查 / 7 事故 / 1 处置声明 | 极小,迁移秒级                    |
+| 0026 回填:悬空 incident_id                  | 0                                      | 回填全量,`SET NOT NULL` 不会失败 |
+| 0026 回填:同 case 重复 review 组数          | 0                                      | 唯一索引可建                     |
+| 0027:同 task 重复声明组数 / task_id 空值    | 0 / 0                                  | 唯一索引可建                     |
+| 0024:filed 行缺 cpsc_reference/filed_at     | 0                                      | NOT VALID 不校验历史行           |
 
 ## 3. 应用迁移(受阻 → 修复 → 成功)
 
@@ -74,17 +74,17 @@ Migration drift check passed: all 27 local migrations are applied on ...neondb.
 
 **迁移后状态核对(逐项):**
 
-| 项 | 结果 |
-|---|---|
-| 已应用迁移数 | 27 / 27 |
-| 0022 `escalated` 枚举 | ✓ |
-| 0023 `case_escalations` 表 + `suspected_fraud`/`data_privacy` 枚举值 | ✓ |
-| 0024 `filing_evidence_encrypted` 列 | ✓ |
-| 0025 `incidents` other 加密列 | ✓ |
-| 0026 `case_id` 回填 7/7、incident_id 可空、case 唯一索引 | ✓ |
-| 0027 处置声明唯一索引 | ✓ |
-| `filed_chk` 仍为 NOT VALID 且定义含证据子句 | ✓(与 0024 一致) |
-| 历史数据 | 未改动(3 条 filed 行原样) |
+| 项                                                                   | 结果                      |
+| -------------------------------------------------------------------- | ------------------------- |
+| 已应用迁移数                                                         | 27 / 27                   |
+| 0022 `escalated` 枚举                                                | ✓                         |
+| 0023 `case_escalations` 表 + `suspected_fraud`/`data_privacy` 枚举值 | ✓                         |
+| 0024 `filing_evidence_encrypted` 列                                  | ✓                         |
+| 0025 `incidents` other 加密列                                        | ✓                         |
+| 0026 `case_id` 回填 7/7、incident_id 可空、case 唯一索引             | ✓                         |
+| 0027 处置声明唯一索引                                                | ✓                         |
+| `filed_chk` 仍为 NOT VALID 且定义含证据子句                          | ✓(与 0024 一致)           |
+| 历史数据                                                             | 未改动(3 条 filed 行原样) |
 
 ## 4. 端到端复核
 
@@ -148,6 +148,7 @@ https://koi-recall-web.vercel.app, https://koi-recall-admin.vercel.app`,并 `ver
 - **修复**:`17338ef fix(disposal): a refused authorization gate reads as 409 conflict, not 500` —
   该错误改为继承 `HttpProblemError`(409 Conflict,type=`…/conflict`,detail 携带被拒门禁原因),
   `instanceof` 与 `.reason` 不变,33 个 policy 单测全过,typecheck/lint 干净。部署后生产验证:
+
 ```
 POST /admin/disposal-tasks/{taskId}/authorization
 → 409 {"type":"…/conflict","detail":"Disposal authorization was refused: evidence_not_submitted."}
@@ -157,16 +158,17 @@ POST /admin/disposal-tasks/{taskId}/authorization
 
 用测试案件把此前只到"409"的链路走完:
 
-| 步骤 | 调用 | 结果 |
-|---|---|---|
-| 批次验收 | `POST /admin/disposal-batches/{batchId}/review`(decision=accepted) | 204;批次 review_status=**accepted** |
-| 门禁复核 | `GET /admin/disposal-tasks/{taskId}` | blockingReasons=[];allowedActions 出现 **disposal.issue_authorization** |
-| 发授权 | `POST /admin/disposal-tasks/{taskId}/authorization` | **201** {authorizationId: 7faba280…, status: active};覆盖已确认产品 ×1 |
-| 消费者可见 | 处置页(Refresh status 后) | photos=**Accepted by our team**;**Permission to dispose: Given**;声明按钮激活 |
+| 步骤       | 调用                                                               | 结果                                                                          |
+| ---------- | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| 批次验收   | `POST /admin/disposal-batches/{batchId}/review`(decision=accepted) | 204;批次 review_status=**accepted**                                           |
+| 门禁复核   | `GET /admin/disposal-tasks/{taskId}`                               | blockingReasons=[];allowedActions 出现 **disposal.issue_authorization**       |
+| 发授权     | `POST /admin/disposal-tasks/{taskId}/authorization`                | **201** {authorizationId: 7faba280…, status: active};覆盖已确认产品 ×1        |
+| 消费者可见 | 处置页(Refresh status 后)                                          | photos=**Accepted by our team**;**Permission to dispose: Given**;声明按钮激活 |
 
 > 同一条 authorization 路径先 409(批次未验收)→ 验收后 201——409 修复的完整闭环。
 > 消费者页初始加载可能命中 Data Cache 旧状态,页面自带 "Refresh status" 即时拉新(设计如此)。
 > 剩余未验证步骤:消费者声明完成(`disposal.declare_completion`,页面按钮已可用)。
+
 - 测试案件 KOI-XGNW-GUA7VWXK 的处置任务已推进到"证据待审"状态(演示数据),供管理端复核流程使用。
 
 ## 5. 命令清单(可复现)

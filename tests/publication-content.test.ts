@@ -41,14 +41,16 @@ describe('publication content gate', () => {
     },
   );
 
-  it.each(['not-an-email', 'recall@example.com', 'recall@test.com', 'demo-support@example.invalid'])(
-    'rejects example/invalid email %s',
-    (supportEmail) => {
-      expect(() => validatePublicationContent({ ...content(), supportEmail })).toThrow(
-        /support email/,
-      );
-    },
-  );
+  it.each([
+    'not-an-email',
+    'recall@example.com',
+    'recall@test.com',
+    'demo-support@example.invalid',
+  ])('rejects example/invalid email %s', (supportEmail) => {
+    expect(() => validatePublicationContent({ ...content(), supportEmail })).toThrow(
+      /support email/,
+    );
+  });
 
   it('does not reject a real number merely because its digits include 555', () => {
     expect(() =>

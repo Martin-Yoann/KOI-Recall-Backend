@@ -125,7 +125,6 @@ Claim 的姓名、联系方式、地址、订单号、事故叙述和提交快�
 
 带日期的 `docs/superpowers/specs/`、`docs/superpowers/plans/` 和带代码基线的优化计划保留其设计时点语境，不作为当前实现完成状态的证明。Claim/Case 口径以本节和 `CONTEXT.md` 为准。
 
-
 ## Owner-managed staff permissions
 
 `admin@koi-platform.com` is the sole Owner. Migration `0028_configurable_access`

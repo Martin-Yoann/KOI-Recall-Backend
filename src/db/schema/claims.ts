@@ -110,8 +110,19 @@ export const recallCases = pgTable(
   },
   (table) => [
     uniqueIndex('recall_cases_public_reference_uidx').on(table.publicReference),
-    foreignKey({ columns: [table.contentTranslationId, table.campaignVersionId, table.contentLocale], foreignColumns: [campaignTranslationRevisions.id, campaignTranslationRevisions.campaignVersionId, campaignTranslationRevisions.locale], name: 'recall_cases_translation_fk' }).onDelete('restrict'),
-    check('recall_cases_content_language_chk', sql`${table.contentTranslationId} is null or ${table.contentLocale} is not null`),
+    foreignKey({
+      columns: [table.contentTranslationId, table.campaignVersionId, table.contentLocale],
+      foreignColumns: [
+        campaignTranslationRevisions.id,
+        campaignTranslationRevisions.campaignVersionId,
+        campaignTranslationRevisions.locale,
+      ],
+      name: 'recall_cases_translation_fk',
+    }).onDelete('restrict'),
+    check(
+      'recall_cases_content_language_chk',
+      sql`${table.contentTranslationId} is null or ${table.contentLocale} is not null`,
+    ),
     index('recall_cases_campaign_submitted_idx').on(table.campaignId, table.submittedAt),
     index('recall_cases_campaign_status_idx').on(table.campaignId, table.status),
     index('recall_cases_assignee_idx').on(table.assignedToStaffUserId, table.status),

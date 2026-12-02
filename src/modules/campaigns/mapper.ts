@@ -115,7 +115,8 @@ export function mapToCampaignView(source: CampaignSource): CampaignView {
         upcs: [...new Set(product.unitUpcs ?? [])].sort(compareString),
         brand: product.brand,
         name: product.name,
-        description: typeof product.attributes.description === 'string' ? product.attributes.description : '',
+        description:
+          typeof product.attributes.description === 'string' ? product.attributes.description : '',
         flavors: attributes.flavors ?? [],
         shapes: attributes.shapes ?? [],
         affectedLots,
