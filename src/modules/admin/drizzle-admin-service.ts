@@ -1,3 +1,11 @@
+import {
+  readResolutionPolicy,
+  readActiveRemedyCodesByVersionIds,
+} from '../resolutions/campaign-remedy-policy-reader.js';
+import {
+  deriveResolutionPolicy,
+  type ResolutionPolicy,
+} from '../resolutions/campaign-remedy-policy.js';
 import { and, asc, count, desc, eq, inArray, isNull, lt, notInArray, or, sql } from 'drizzle-orm';
 
 import { evaluate } from '../workflow/policy.js';
@@ -214,6 +222,7 @@ export class DrizzleAdminService implements AdminService {
     const rows = await db
       .select({
         id: recallCases.id,
+        campaignVersionId: recallCases.campaignVersionId,
         caseReference: recallCases.publicReference,
         status: recallCases.status,
         subtype: recallCases.subtype,
@@ -230,10 +239,15 @@ export class DrizzleAdminService implements AdminService {
     const [totalRow] = await db.select({ value: count() }).from(recallCases).where(filterWhere);
     const total = Number(totalRow?.value ?? 0);
 
+    const remedyCodes = await readActiveRemedyCodesByVersionIds(
+      db,
+      rows.map((row) => row.campaignVersionId),
+    );
     const cases = await Promise.all(
       rows.map(async (row): Promise<AdminCaseSummary> => {
         const [resolution] = await db
           .select({
+            workflowVersion: caseResolutions.workflowVersion,
             requestedType: caseResolutions.requestedType,
             approvedType: caseResolutions.approvedType,
             status: caseResolutions.status,
@@ -241,7 +255,13 @@ export class DrizzleAdminService implements AdminService {
           .from(caseResolutions)
           .where(eq(caseResolutions.caseId, row.id))
           .limit(1);
-        const workflow = await this.workflowFor(row);
+        const policy = deriveResolutionPolicy({
+          campaignVersionId: row.campaignVersionId,
+          activeRemedyCodes: remedyCodes.get(row.campaignVersionId) ?? [],
+          requestedType: resolution?.requestedType ?? null,
+          approvedType: resolution?.approvedType ?? null,
+        });
+        const workflow = await this.workflowFor(row, undefined, policy, resolution ?? null);
         return {
           caseReference: row.caseReference,
           status: row.status,
@@ -677,6 +697,7 @@ export class DrizzleAdminService implements AdminService {
       incident,
       ...(caseReportability ? { reportability: caseReportability } : {}),
       consumer,
+      resolutionPolicy: await readResolutionPolicy(db, caseRow.id),
       resolution: this.resolutions ? await this.resolutions.getForCase(caseRow.id) : null,
       workflow: await this.workflowFor(
         caseRow,
@@ -968,6 +989,13 @@ export class DrizzleAdminService implements AdminService {
       incidentFlag: boolean;
     },
     reportabilityStatus?: string | null,
+    policy?: ResolutionPolicy,
+    loadedResolution?: {
+      requestedType: 'replacement' | 'refund' | null;
+      approvedType: 'replacement' | 'refund' | null;
+      status: 'requested' | 'approved' | 'externally_completed' | 'cancelled' | null;
+      workflowVersion?: string | null;
+    } | null,
   ) {
     let reviewStatus = reportabilityStatus;
     if (reviewStatus === undefined) {
@@ -981,16 +1009,21 @@ export class DrizzleAdminService implements AdminService {
         .limit(1);
       reviewStatus = reviewRow?.reportabilityStatus ?? null;
     }
-    const [resolutionRow] = await this.db
-      .select({
-        requestedType: caseResolutions.requestedType,
-        approvedType: caseResolutions.approvedType,
-        status: caseResolutions.status,
-      })
-      .from(caseResolutions)
-      .where(eq(caseResolutions.caseId, caseRow.id))
-      .limit(1);
+    const [resolutionRow] =
+      loadedResolution !== undefined
+        ? [loadedResolution]
+        : await this.db
+            .select({
+              workflowVersion: caseResolutions.workflowVersion,
+              requestedType: caseResolutions.requestedType,
+              approvedType: caseResolutions.approvedType,
+              status: caseResolutions.status,
+            })
+            .from(caseResolutions)
+            .where(eq(caseResolutions.caseId, caseRow.id))
+            .limit(1);
     return evaluate({
+      resolutionPolicy: policy ?? (await readResolutionPolicy(this.db, caseRow.id)),
       caseStatus: caseRow.status,
       subtype: caseRow.subtype,
       incidentFlag: caseRow.incidentFlag,

@@ -16,7 +16,7 @@ export const PERMISSION_NAMES: Record<Permission, string> = {
   'case.queue.read': 'View case queues',
   'case.detail.read': 'View case details',
   'case.detail.read_pii_raw': 'View raw PII',
-  'case.export': 'Export cases & refunds',
+  'case.export': 'Export cases',
   'case.assign': 'Assign cases',
   'case.status.transition': 'Transition & resolve cases',
   'campaign.publish': 'Publish campaigns',

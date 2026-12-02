@@ -1,3 +1,11 @@
+import { deriveResolutionPolicy } from './campaign-remedy-policy.js';
+import {
+  readResolutionPolicy,
+  readActiveRemedyCodesByVersionIds,
+} from './campaign-remedy-policy-reader.js';
+import { ResolutionPolicyViolationError } from '../../shared/errors.js';
+import { DrizzleAuditService } from '../staff/drizzle-audit-service.js';
+import type { AuditService } from '../staff/audit-service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   replacementPolicySchema,
@@ -66,20 +74,7 @@ import type {
  * surface, which gates it on eligibility, approved instructions and an issued
  * permission. Refusing the code here is what keeps the two vocabularies apart.
  */
-export function resolutionTypeForRemedyCode(remedyCode: string): CaseResolutionType {
-  switch (remedyCode) {
-    case 'refund':
-      return 'refund';
-    case 'replacement':
-    case 'repair':
-    case 'voucher':
-      return 'replacement';
-    default:
-      throw new ClaimValidationError(
-        `The remedy "${remedyCode}" is not one this claim ledger can fulfil.`,
-      );
-  }
-}
+export { resolutionTypeForRemedyCode } from './campaign-remedy-policy.js';
 
 function toCaseResolution(row: typeof caseResolutions.$inferSelect): CaseResolution {
   return {
@@ -120,7 +115,8 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
     private readonly handle: DatabaseHandle,
     private readonly crypto: SensitiveDataCryptoPort,
     private readonly emailTrigger?: EmailTriggerService,
-    private readonly consumerWebBaseUrl = 'https://www.koiimprtinc.com',
+    private readonly consumerWebBaseUrl = 'https://www.koiimporterinc.com',
+    private readonly denialAudit: AuditService = new DrizzleAuditService(handle.db),
   ) {}
 
   async requestFromSubmission(tx: DatabaseExecutor, input: RequestResolutionInput): Promise<void> {
@@ -143,102 +139,130 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
 
   async approve(input: ApproveResolutionInput): Promise<CaseResolution> {
     const note = await this.crypto.encrypt(input.note);
-    const result = await this.handle.transaction(async (tx) => {
-      const locked = await this.lockForUpdate(tx, input.caseId);
-      this.assertVersion(locked.version, input.expectedVersion);
-      this.assertStatus(locked.status, 'requested', 'approved');
+    try {
+      const result = await this.handle.transaction(async (tx) => {
+        await tx
+          .select({ id: recallCases.id })
+          .from(recallCases)
+          .where(eq(recallCases.id, input.caseId))
+          .for('update');
+        const locked = await this.lockForUpdate(tx, input.caseId);
+        this.assertVersion(locked.version, input.expectedVersion);
+        this.assertStatus(locked.status, 'requested', 'approved');
 
-      if (locked.workflowVersion === 'no_return_v1' && input.type !== 'replacement')
-        throw new ClaimValidationError('This campaign supports replacement only.');
-      const resolutionType: CaseResolutionType = input.type;
-      let refundAmountMinor: number | null = null;
-      let currency: string | null = null;
-      if (resolutionType === 'refund') {
-        if (!input.refundAmountMinor || input.refundAmountMinor <= 0) {
-          throw new ClaimValidationError('refundAmountMinor must be a positive integer.');
+        const policy = await readResolutionPolicy(tx, input.caseId);
+        const reason =
+          policy.blockingReason ??
+          policy.reviewReason ??
+          (!policy.allowedApprovalTypes.includes(input.type)
+            ? 'resolution_type_not_allowed'
+            : null);
+        if (reason) throw new ResolutionPolicyViolationError(reason);
+        const resolutionType: CaseResolutionType = input.type;
+        let refundAmountMinor: number | null = null;
+        let currency: string | null = null;
+        if (resolutionType === 'refund') {
+          if (!input.refundAmountMinor || input.refundAmountMinor <= 0) {
+            throw new ClaimValidationError('refundAmountMinor must be a positive integer.');
+          }
+          if (!input.currency || !ISO4217.test(input.currency)) {
+            throw new ClaimValidationError('currency must be an uppercase ISO 4217 code.');
+          }
+          refundAmountMinor = input.refundAmountMinor;
+          currency = input.currency;
         }
-        if (!input.currency || !ISO4217.test(input.currency)) {
-          throw new ClaimValidationError('currency must be an uppercase ISO 4217 code.');
+
+        const [updated] = await tx
+          .update(caseResolutions)
+          .set({
+            approvedType: resolutionType,
+            status: 'approved',
+            refundAmountMinor,
+            currency,
+            approvedByStaffUserId: input.actorUserId,
+            approvedAt: new Date(),
+            approvalNoteEncrypted: note.value,
+            approvalNoteKeyVersion: note.keyVersion,
+            version: input.expectedVersion + 1,
+            updatedAt: new Date(),
+          })
+          .where(eq(caseResolutions.id, locked.id))
+          .returning();
+        if (!updated) throw new DataIntegrityError('Resolution update returned no row.');
+
+        await tx.insert(caseEvents).values({
+          caseId: input.caseId,
+          eventType: 'resolution.approved',
+          actorType: 'staff',
+          actorId: input.actorUserId,
+          data: {
+            resolutionType,
+            ...(refundAmountMinor !== null ? { refundAmountMinor } : {}),
+            ...(currency !== null ? { currency } : {}),
+          },
+        });
+        await this.recordAudit(
+          tx,
+          input.actorUserId,
+          input.actorRole,
+          'resolution.approve',
+          input.caseId,
+          locked.id,
+          {
+            resolutionType,
+            ...(refundAmountMinor !== null ? { refundAmountMinor } : {}),
+            ...(currency !== null ? { currency } : {}),
+          },
+        );
+
+        // Resolve case display fields for the approval email (03A/03B).
+        const [caseInfo] = await tx
+          .select({ publicReference: recallCases.publicReference, locale: recallCases.locale })
+          .from(recallCases)
+          .where(eq(recallCases.id, input.caseId));
+
+        if (!caseInfo) {
+          throw new ResourceNotFoundError(
+            `Case ${input.caseId} not found for resolution approval.`,
+          );
         }
-        refundAmountMinor = input.refundAmountMinor;
-        currency = input.currency;
-      }
 
-      const [updated] = await tx
-        .update(caseResolutions)
-        .set({
-          approvedType: resolutionType,
-          status: 'approved',
-          refundAmountMinor,
-          currency,
-          approvedByStaffUserId: input.actorUserId,
-          approvedAt: new Date(),
-          approvalNoteEncrypted: note.value,
-          approvalNoteKeyVersion: note.keyVersion,
-          version: input.expectedVersion + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(caseResolutions.id, locked.id))
-        .returning();
-      if (!updated) throw new DataIntegrityError('Resolution update returned no row.');
+        const templateKey =
+          resolutionType === 'refund' ? 'refund_approved' : 'replacement_approved';
+        const variables: Record<string, string> = { caseReference: caseInfo.publicReference };
+        if (resolutionType === 'refund') {
+          variables.refundAmount = (refundAmountMinor! / 100).toFixed(2);
+          variables.refundCurrency = currency!;
+        } else {
+          variables.replacementItem =
+            caseInfo.locale === 'es-US' ? 'Producto de reemplazo' : 'Replacement Product';
+        }
 
-      await tx.insert(caseEvents).values({
-        caseId: input.caseId,
-        eventType: 'resolution.approved',
-        actorType: 'staff',
-        actorId: input.actorUserId,
-        data: {
-          resolutionType,
-          ...(refundAmountMinor !== null ? { refundAmountMinor } : {}),
-          ...(currency !== null ? { currency } : {}),
-        },
+        await this.emailTrigger?.trigger(tx, {
+          caseId: input.caseId,
+          templateKey,
+          locale: caseInfo.locale,
+          variables,
+          deduplicationKey: `res-approve:${input.caseId}:${resolutionType}`,
+          eventType: 'resolution.approval.requested',
+        });
+
+        return toCaseResolution(updated);
       });
-      await this.recordAudit(
-        tx,
-        input.actorUserId,
-        input.actorRole,
-        'resolution.approve',
-        input.caseId,
-        locked.id,
-        {
-          resolutionType,
-          ...(refundAmountMinor !== null ? { refundAmountMinor } : {}),
-          ...(currency !== null ? { currency } : {}),
-        },
-      );
-
-      // Resolve case display fields for the approval email (03A/03B).
-      const [caseInfo] = await tx
-        .select({ publicReference: recallCases.publicReference, locale: recallCases.locale })
-        .from(recallCases)
-        .where(eq(recallCases.id, input.caseId));
-
-      if (!caseInfo) {
-        throw new ResourceNotFoundError(`Case ${input.caseId} not found for resolution approval.`);
-      }
-
-      const templateKey = resolutionType === 'refund' ? 'refund_approved' : 'replacement_approved';
-      const variables: Record<string, string> = { caseReference: caseInfo.publicReference };
-      if (resolutionType === 'refund') {
-        variables.refundAmount = (refundAmountMinor! / 100).toFixed(2);
-        variables.refundCurrency = currency!;
-      } else {
-        variables.replacementItem =
-          caseInfo.locale === 'es-US' ? 'Producto de reemplazo' : 'Replacement Product';
-      }
-
-      await this.emailTrigger?.trigger(tx, {
-        caseId: input.caseId,
-        templateKey,
-        locale: caseInfo.locale,
-        variables,
-        deduplicationKey: `res-approve:${input.caseId}:${resolutionType}`,
-        eventType: 'resolution.approval.requested',
-      });
-
-      return toCaseResolution(updated);
-    });
-    return result;
+      return result;
+    } catch (error) {
+      if (error instanceof ResolutionPolicyViolationError)
+        await this.denialAudit.record({
+          actorUserId: input.actorUserId,
+          actorRole: input.actorRole,
+          action: 'resolution.approve',
+          resourceType: 'case',
+          resourceId: input.caseId,
+          outcome: 'denied',
+          reasonCode: error.reasonCode,
+        });
+      throw error;
+    }
   }
 
   async recordExternalCompletion(input: CompleteResolutionInput): Promise<CaseResolution> {
@@ -392,6 +416,11 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
   async cancel(input: CancelResolutionInput): Promise<CaseResolution> {
     const note = await this.crypto.encrypt(input.note);
     return this.handle.transaction(async (tx) => {
+      await tx
+        .select({ id: recallCases.id })
+        .from(recallCases)
+        .where(eq(recallCases.id, input.caseId))
+        .for('update');
       const locked = await this.lockForUpdate(tx, input.caseId);
       this.assertVersion(locked.version, input.expectedVersion);
 
@@ -532,6 +561,18 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
     if (!version)
       throw new ClaimValidationError(
         'Select a published replacement policy from the same campaign.',
+      );
+    const active =
+      (await readActiveRemedyCodesByVersionIds(tx, [version.id])).get(version.id) ?? [];
+    const targetPolicy = deriveResolutionPolicy({
+      campaignVersionId: version.id,
+      activeRemedyCodes: active,
+      requestedType: 'replacement',
+      approvedType: 'replacement',
+    });
+    if (targetPolicy.status !== 'ready' || !active.includes('replacement'))
+      throw new ResolutionPolicyViolationError(
+        targetPolicy.blockingReason ?? 'resolution_type_not_allowed',
       );
     const policy = replacementPolicySchema.parse(version.replacementFulfillmentPolicy);
     const reason = await this.crypto.encrypt(input.reason);

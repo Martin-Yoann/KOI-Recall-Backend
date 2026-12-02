@@ -27,6 +27,28 @@ export abstract class HttpProblemError extends Error {
   }
 }
 
+export class ResolutionPolicyViolationError extends HttpProblemError {
+  readonly status = 422;
+  readonly type = problemType('resolution-policy-violation');
+  readonly title = 'Resolution Policy Violation';
+  constructor(readonly reasonCode: string) {
+    super(
+      'The campaign version or recorded request does not permit this approval. Review the case policy before continuing.',
+    );
+  }
+}
+
+export class RefundExportDisabledError extends HttpProblemError {
+  readonly status = 403;
+  readonly type = problemType('refund-export-disabled');
+  readonly title = 'Refund Export Disabled';
+  constructor() {
+    super(
+      'Creation of refund exports is disabled in this environment. Historical batches remain available.',
+    );
+  }
+}
+
 /** A problem type URI under the API's canonical problem namespace. */
 export function problemType(suffix: string): string {
   return `${PROBLEM_TYPE_BASE}${suffix}`;

@@ -257,6 +257,7 @@ function makeAdminTransactions(
 }
 
 function appWith(opts: {
+  refundExportsEnabled?: boolean;
   staff?: StaffService;
   audit?: AuditService;
   admin?: AdminService;
@@ -266,6 +267,7 @@ function appWith(opts: {
 }) {
   const base = createPlaceholderRegistry();
   const registry: ApplicationRegistry = {
+    operationalConfig: { refundExportCreationEnabled: opts.refundExportsEnabled ?? false },
     services: {
       ...base.services,
       ...(opts.admin ? { admin: opts.admin } : {}),
@@ -1425,7 +1427,7 @@ describe('B-end RBAC (ADR-0004)', () => {
 });
 
 describe('Owner-managed configurable access', () => {
-  async function fixture() {
+  async function fixture(refundExportsEnabled = false) {
     const staff = makeStaffFake();
     const audit = makeAuditFake();
     let policy: AccessPolicySnapshot = { ...defaultAccessPolicy(), revision: 1 };
@@ -1460,8 +1462,46 @@ describe('Owner-managed configurable access', () => {
       Authorization: `Bearer ${(await staff.login(email, 'password1234'))!.token}`,
       'Content-Type': 'application/json',
     });
-    return { app: appWith({ staff, audit, admin: makeAdminFake() }), staff, audit, headers };
+    return {
+      app: appWith({ staff, audit, admin: makeAdminFake(), refundExportsEnabled }),
+      staff,
+      audit,
+      headers,
+    };
   }
+
+  it('exposes uncached read-only runtime configuration independently of permission edits', async () => {
+    const { app, staff, headers } = await fixture();
+    const owner = await headers(OWNER_EMAIL);
+    const response = await app.request('/admin/access', { headers: owner });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const snapshot = (await response.json()) as AccessPolicySnapshot & {
+      operationalConfig: { refundExportCreationEnabled: boolean };
+    };
+    expect(snapshot.operationalConfig.refundExportCreationEnabled).toBe(false);
+    const save = await app.request('/admin/access', {
+      method: 'PUT',
+      headers: owner,
+      body: JSON.stringify({
+        ...snapshot,
+        operationalConfig: { refundExportCreationEnabled: true },
+      }),
+    });
+    expect(save.headers.get('cache-control')).toBe('no-store');
+    expect(await save.json()).toMatchObject({
+      operationalConfig: { refundExportCreationEnabled: false },
+    });
+    expect(await staff.getAccessPolicy!()).not.toHaveProperty('operationalConfig');
+    expect(
+      (await app.request('/admin/access', { headers: { 'X-Admin-Key': ADMIN_KEY } })).status,
+    ).not.toBe(200);
+    const enabled = await fixture(true);
+    expect(
+      await (
+        await enabled.app.request('/admin/access', { headers: await enabled.headers(OWNER_EMAIL) })
+      ).json(),
+    ).toMatchObject({ operationalConfig: { refundExportCreationEnabled: true } });
+  });
 
   it('changes actual authorization for an already-issued session and retains the Owner access', async () => {
     const { app, headers } = await fixture();

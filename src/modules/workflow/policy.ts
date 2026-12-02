@@ -1,3 +1,4 @@
+import type { ResolutionPolicy } from '../resolutions/campaign-remedy-policy.js';
 import type { PublicCaseStatus } from '../../contracts/toc.js';
 import { mapToPublicCaseState } from '../cases/public-status.js';
 
@@ -37,6 +38,7 @@ export type Department = 'customer_service' | 'compliance' | 'logistics' | 'fina
 
 /** The inputs `evaluate` needs. Everything else stays out of the policy. */
 export interface WorkflowCaseState {
+  resolutionPolicy?: ResolutionPolicy;
   caseStatus: CaseStatus;
   subtype: 'standard' | 'injury_hazard';
   incidentFlag: boolean;
@@ -44,6 +46,7 @@ export interface WorkflowCaseState {
   reportabilityStatus: ReportabilityStatus | null;
   /** null when the case has no resolution row yet (pre-backfill window). */
   resolution: {
+    workflowVersion?: string | null;
     requestedType: ResolutionType | null;
     approvedType: ResolutionType | null;
     status: ResolutionStatus | null;
@@ -276,12 +279,32 @@ function allowedCaseTransitions(state: WorkflowCaseState): {
   return { actions: base.map((s) => `transition:${s}`), blocking };
 }
 
+function approvalBlock(state: WorkflowCaseState): string | null {
+  if (state.resolution?.status !== 'requested') return null;
+  return (
+    state.resolutionPolicy?.blockingReason ??
+    state.resolutionPolicy?.reviewReason ??
+    (!state.resolutionPolicy ||
+    state.resolutionPolicy.status !== 'ready' ||
+    !state.resolutionPolicy.allowedApprovalTypes.length
+      ? 'campaign_remedy_unavailable'
+      : null)
+  );
+}
+
 /** Resolution actions available from the current resolution status. */
 function resolutionActions(state: WorkflowCaseState): string[] {
   switch (state.resolution?.status ?? null) {
     case 'requested':
-      return ['resolution:approve', 'resolution:cancel'];
+      return approvalBlock(state)
+        ? ['resolution:cancel']
+        : ['resolution:approve', 'resolution:cancel'];
     case 'approved':
+      if (
+        state.resolution?.workflowVersion === 'no_return_v1' &&
+        state.resolution.approvedType === 'replacement'
+      )
+        return ['resolution:cancel'];
       // Only a replacement can (and must) be recorded as shipped before its
       // external completion; refunds complete without a shipment fact.
       return state.resolution?.approvedType === 'replacement'
@@ -322,12 +345,19 @@ export function evaluate(state: WorkflowCaseState): WorkflowSnapshot {
   const rule = STAGE_RULES[stageKey(state)]!;
   const transitions = allowedCaseTransitions(state);
 
+  const block = approvalBlock(state);
+  const types = state.resolutionPolicy?.allowedApprovalTypes ?? [];
+  const nextAction = block
+    ? 'Verify the campaign remedy configuration and resolution type before approval.'
+    : stageKey(state) === 'resolution_approval' && types.length === 1
+      ? `Approve a ${types[0] === 'replacement' ? 'Replacement' : 'Refund'} resolution.`
+      : rule.nextAction;
   return {
     currentStage: rule.currentStage,
     responsibleDepartment: rule.responsibleDepartment,
-    nextAction: rule.nextAction,
+    nextAction,
     allowedActions: [...transitions.actions, ...resolutionActions(state)],
-    blockingReasons: transitions.blocking,
+    blockingReasons: [...transitions.blocking, ...(block ? [block] : [])],
     publicStatus: publicStatus(state),
   };
 }

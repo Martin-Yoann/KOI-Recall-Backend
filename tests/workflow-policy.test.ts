@@ -237,8 +237,19 @@ describe('CaseWorkflowPolicy — allowed actions & closure gates (§8.2)', () =>
 });
 
 describe('CaseWorkflowPolicy — resolution actions', () => {
-  it('requested → approve + cancel', () => {
-    const snap = evaluate(state({ resolution: resolution({ status: 'requested' }) }));
+  it('requested with ready policy → approve + cancel', () => {
+    const snap = evaluate(
+      state({
+        resolutionPolicy: {
+          campaignVersionId: 'pinned',
+          status: 'ready',
+          allowedApprovalTypes: ['replacement', 'refund'],
+          blockingReason: null,
+          reviewReason: null,
+        },
+        resolution: resolution({ status: 'requested' }),
+      }),
+    );
     expect(snap.allowedActions).toContain('resolution:approve');
     expect(snap.allowedActions).toContain('resolution:cancel');
   });

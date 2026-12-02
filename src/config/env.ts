@@ -8,6 +8,10 @@ import { z } from 'zod';
 export const DEFAULT_CONSUMER_WEB_BASE_URL = 'http://localhost:3000';
 
 const environmentSchema = z.object({
+  REFUND_EXPORTS_ENABLED: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((value) => value === 'true'),
   APP_ENV: z.enum(['local', 'preview', 'staging', 'production']).default('local'),
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:3000'),
   DATABASE_URL: z.string().optional(),

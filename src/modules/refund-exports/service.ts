@@ -1,3 +1,6 @@
+import { RefundExportDisabledError } from '../../shared/errors.js';
+import { DrizzleAuditService } from '../staff/drizzle-audit-service.js';
+import type { AuditService } from '../staff/audit-service.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 
@@ -71,7 +74,11 @@ export function renderRefundCsv(
 }
 
 export class RefundExportService {
-  constructor(private readonly handle: DatabaseHandle) {}
+  constructor(
+    private readonly handle: DatabaseHandle,
+    private readonly creationEnabled = false,
+    private readonly denialAudit: AuditService = new DrizzleAuditService(handle.db),
+  ) {}
 
   async listBatches(): Promise<RefundExportBatchSummary[]> {
     const rows = await this.handle.db
@@ -90,6 +97,17 @@ export class RefundExportService {
   }
 
   async export(input: RefundExportInput): Promise<RefundExportResult> {
+    if (!this.creationEnabled) {
+      await this.denialAudit.record({
+        actorUserId: input.actorUserId,
+        actorRole: input.actorRole,
+        action: 'refund.export',
+        resourceType: 'refund_export',
+        outcome: 'denied',
+        reasonCode: 'refund_export_disabled',
+      });
+      throw new RefundExportDisabledError();
+    }
     if (input.purpose.trim().length === 0 || input.purpose.length > 500)
       throw new Error('purpose must be 1-500 characters.');
     return this.handle.transaction(async (tx) => {

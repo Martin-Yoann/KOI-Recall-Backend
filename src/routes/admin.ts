@@ -22,7 +22,7 @@ import type { SensitiveDataCryptoPort } from '../platform/crypto/port.js';
 import type { AppEnv } from '../middleware/request-context.js';
 import { requestIpHash, requestUserAgentHash } from '../middleware/staff-auth.js';
 import { createStaffAuthMiddleware } from '../middleware/staff-auth.js';
-import { NotImplementedServiceError, problemType } from '../shared/errors.js';
+import { HttpProblemError, NotImplementedServiceError, problemType } from '../shared/errors.js';
 import { CASE_ESCALATION_CATEGORIES } from '../modules/admin/service.js';
 import {
   requireAdminTransactions,
@@ -394,7 +394,9 @@ export function registerAdminRoutes(
     const staff = registry.services.staff;
     if (!staff?.getAccessPolicy) throw new NotImplementedServiceError('Access policy');
     const policy = await staff.getAccessPolicy();
+    context.header('Cache-Control', 'no-store');
     return context.json({
+      operationalConfig: registry.operationalConfig ?? { refundExportCreationEnabled: false },
       ...policy,
       isOwner: principal.isOwner ?? false,
       permissions: effectivePermissions(
@@ -407,6 +409,7 @@ export function registerAdminRoutes(
   });
 
   app.put('/admin/access', async (context) => {
+    context.header('Cache-Control', 'no-store');
     const principal = context.get('principal');
     if (!principal || context.get('legacyAdminKey')) return unauthorized(context);
     if (!principal.isOwner) {
@@ -489,6 +492,7 @@ export function registerAdminRoutes(
     return context.json({
       ...result,
       isOwner: true,
+      operationalConfig: registry.operationalConfig ?? { refundExportCreationEnabled: false },
       permissions: effectivePermissions(result, principal.role, true),
     });
   });
@@ -1287,6 +1291,7 @@ export function registerAdminRoutes(
         'X-Refund-Export-Sha256': result.sha256,
       });
     } catch (error: unknown) {
+      if (error instanceof HttpProblemError) throw error;
       console.error('Backend Export Error:', error);
       const detail = error instanceof Error ? error.message : 'Failed to complete the request.';
       if (detail.includes('eligible')) {

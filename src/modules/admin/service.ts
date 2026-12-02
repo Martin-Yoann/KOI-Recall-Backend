@@ -1,3 +1,4 @@
+import type { ResolutionPolicy } from '../resolutions/campaign-remedy-policy.js';
 import type { StaffRole } from '../staff/permissions.js';
 import type {
   CaseResolution,
@@ -378,6 +379,7 @@ export interface AdminCampaignSummary {
 
 /** Full case detail (ADR-0004 B8), with PII tier decided by the viewer's role. */
 export interface AdminCaseDetail {
+  resolutionPolicy?: ResolutionPolicy;
   caseReference: string;
   status: string;
   subtype: string;

@@ -97,6 +97,7 @@ export interface PlatformAdapters {
 }
 
 export interface ApplicationRegistry {
+  operationalConfig?: { refundExportCreationEnabled: boolean };
   services: ApplicationServices;
   platform: PlatformAdapters;
   jobs?: {
@@ -192,6 +193,7 @@ export function createApplicationRegistry(
   incidentEscalatedStatus = false,
   /** Disposal evidence retention in days; null keeps evidence until released. */
   evidenceRetentionDays: number | null = null,
+  refundExportsEnabled = false,
 ): ApplicationRegistry {
   const placeholder = createPlaceholderRegistry();
   // Built once so the case service and the registry share the same instance.
@@ -199,6 +201,7 @@ export function createApplicationRegistry(
   const emailTrigger = new EmailTriggerService(communicationQueue);
   const campaigns = new DrizzleCampaignService(handle, cacheInvalidator);
   return {
+    operationalConfig: { refundExportCreationEnabled: refundExportsEnabled },
     services: {
       ...placeholder.services,
       campaigns,
@@ -242,7 +245,7 @@ export function createApplicationRegistry(
             }),
             staff: new DrizzleStaffService(handle.db, crypto),
             audit: new DrizzleAuditService(handle.db),
-            refundExports: new RefundExportService(handle),
+            refundExports: new RefundExportService(handle, refundExportsEnabled),
             disposal: disposalService,
             adminTransactions: {
               run: (work) =>
@@ -260,6 +263,8 @@ export function createApplicationRegistry(
                         },
                         crypto,
                         emailTrigger,
+                        consumerWebBaseUrl,
+                        new DrizzleAuditService(handle.db),
                       ),
                       emailTrigger,
                       consumerWebBaseUrl,
@@ -377,6 +382,7 @@ export function createDefaultRegistry(config: AppConfig): ApplicationRegistry {
     config.INCIDENT_STRICT_VALIDATION,
     config.INCIDENT_ESCALATED_STATUS,
     config.DISPOSAL_EVIDENCE_RETENTION_DAYS ?? null,
+    config.REFUND_EXPORTS_ENABLED,
   );
 }
 
