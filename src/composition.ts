@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm';
+import { createReadinessCheck } from './platform/observability/readiness.js';
 import { ReplacementFulfillmentService } from './modules/replacement-fulfillment/service.js';
 import { createDatabase, type DatabaseHandle } from './db/client.js';
 import { DrizzleCampaignService } from './modules/campaigns/drizzle-campaign-service.js';
@@ -97,6 +99,7 @@ export interface PlatformAdapters {
 }
 
 export interface ApplicationRegistry {
+  readyCheck?: () => Promise<boolean>;
   operationalConfig?: { refundExportCreationEnabled: boolean };
   services: ApplicationServices;
   platform: PlatformAdapters;
@@ -201,6 +204,10 @@ export function createApplicationRegistry(
   const emailTrigger = new EmailTriggerService(communicationQueue);
   const campaigns = new DrizzleCampaignService(handle, cacheInvalidator);
   return {
+    readyCheck: createReadinessCheck(async () => {
+      await handle.db.execute(sql`select 1`);
+      return true;
+    }),
     operationalConfig: { refundExportCreationEnabled: refundExportsEnabled },
     services: {
       ...placeholder.services,

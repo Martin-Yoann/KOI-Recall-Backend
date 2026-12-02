@@ -27,31 +27,25 @@ describe('HTTP application shell', () => {
     });
   });
 
-  it('serves readiness based on required configuration', async () => {
+  it('requires successful connectivity rather than just configuration', async () => {
     const configured = await testApp().request('/health/ready');
     expect(configured.status).toBe(503); // no DATABASE_URL in test config
 
     const readyApp = createApp({
       config: loadConfig({
-        DATABASE_URL: 'postgresql://user:pass@localhost:5432/koi_recall',
+        DATABASE_URL: 'postgresql://user:pass@localhost:1/koi_recall_test',
         CORS_ALLOWED_ORIGINS: 'https://consumer.example.com',
       }),
     });
     const ready = await readyApp.request('/health/ready');
-    expect(ready.status).toBe(200);
-    await expect(ready.json()).resolves.toEqual({ status: 'ok', service: 'koi-recall-api' });
+    expect(ready.status).toBe(503);
   });
 
-  it('accepts a Neon integration fallback when DATABASE_URL is absent', async () => {
-    const readyApp = createApp({
-      config: loadConfig({
-        koi_DATABASE_URL:
-          'postgresql://user:pass@ep-koi-test-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require',
-        CORS_ALLOWED_ORIGINS: 'https://consumer.example.com',
-      }),
-    });
+  it('serves healthy readiness only after a successful injected probe', async () => {
+    const readyApp = createApp({ config: loadConfig({}), readyCheck: () => Promise.resolve(true) });
     const ready = await readyApp.request('/health/ready');
     expect(ready.status).toBe(200);
+    expect(ready.headers.get('cache-control')).toBe('no-store');
   });
 
   it('honours an injected ready check', async () => {

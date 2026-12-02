@@ -149,12 +149,14 @@ describe('SQL approval denial and refund creation gates', () => {
       (await pg.query('SELECT status,version FROM case_resolutions WHERE case_id=$1', [caseId]))
         .rows[0],
     ).toMatchObject({ status: 'requested', version: 1 });
-    const audit = (await pg.query('SELECT outcome,reason_code,metadata FROM admin_audit_events'))
-      .rows;
+    const audit = (
+      await pg.query('SELECT resource_id,outcome,reason_code,metadata FROM admin_audit_events')
+    ).rows;
     expect(audit).toHaveLength(1);
     expect(audit[0]).toMatchObject({
       outcome: 'denied',
       reason_code: 'resolution_type_not_allowed',
+      resource_id: 'KOI-TEST-12345678',
     });
     expect(JSON.stringify(audit)).not.toContain('private note');
   });

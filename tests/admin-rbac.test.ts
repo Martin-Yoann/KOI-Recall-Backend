@@ -257,6 +257,7 @@ function makeAdminTransactions(
 }
 
 function appWith(opts: {
+  refundExports?: ApplicationRegistry['services']['refundExports'];
   refundExportsEnabled?: boolean;
   staff?: StaffService;
   audit?: AuditService;
@@ -270,6 +271,7 @@ function appWith(opts: {
     operationalConfig: { refundExportCreationEnabled: opts.refundExportsEnabled ?? false },
     services: {
       ...base.services,
+      ...(opts.refundExports ? { refundExports: opts.refundExports } : {}),
       ...(opts.admin ? { admin: opts.admin } : {}),
       ...(opts.staff ? { staff: opts.staff } : {}),
       ...(opts.audit ? { audit: opts.audit } : {}),
@@ -1693,5 +1695,37 @@ describe('Owner-managed configurable access', () => {
       body: JSON.stringify({ accessRoleIds: [] }),
     });
     expect((await app.request('/admin/cases', { headers: session })).status).toBe(403);
+  });
+});
+
+describe('refund export failure confidentiality', () => {
+  it('returns a generic problem and request id for unexpected service failures', async () => {
+    const staff = makeStaffFake(),
+      audit = makeAuditFake();
+    await staff.createStaffUser({
+      email: OWNER_EMAIL,
+      displayName: 'Owner',
+      role: 'ADMIN',
+      password: 'password1234',
+    });
+    const token = (await staff.login(OWNER_EMAIL, 'password1234'))!.token;
+    const service = {
+      export: () => Promise.reject(new Error('private connection details')),
+    } as unknown as NonNullable<ApplicationRegistry['services']['refundExports']>;
+    const app = appWith({ staff, audit, admin: makeAdminFake(), refundExports: service });
+    const r = await app.request('/admin/refund-exports', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'X-Request-Id': 'export-failure-regression',
+      },
+      body: JSON.stringify({ purpose: 'Isolated test' }),
+    });
+    const body = (await r.json()) as { detail: string; requestId: string };
+    expect(r.status).toBe(500);
+    expect(body.detail).not.toContain('private');
+    expect(body.requestId).toBe('export-failure-regression');
+    expect(r.headers.get('content-type')).toContain('application/problem+json');
   });
 });

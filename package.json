@@ -16,6 +16,7 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --no-file-parallelism",
+    "test:db:ci": "node scripts/test-database-ci.mjs",
     "test:db:local": "node scripts/test-local-database.mjs",
     "test:blob:cloud": "tsx scripts/verify-isolated-blob.mts",
     "openapi:generate": "tsx scripts/generate-openapi.ts",

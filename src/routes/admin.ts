@@ -22,7 +22,7 @@ import type { SensitiveDataCryptoPort } from '../platform/crypto/port.js';
 import type { AppEnv } from '../middleware/request-context.js';
 import { requestIpHash, requestUserAgentHash } from '../middleware/staff-auth.js';
 import { createStaffAuthMiddleware } from '../middleware/staff-auth.js';
-import { HttpProblemError, NotImplementedServiceError, problemType } from '../shared/errors.js';
+import { NotImplementedServiceError, problemType } from '../shared/errors.js';
 import { CASE_ESCALATION_CATEGORIES } from '../modules/admin/service.js';
 import {
   requireAdminTransactions,
@@ -1268,38 +1268,29 @@ export function registerAdminRoutes(
   });
 
   app.post('/admin/refund-exports', async (context) => {
-    try {
-      const guard = await requirePermission(context, registry, 'case.export');
-      if (guard instanceof Response) return guard;
-      const service = registry.services.refundExports;
-      if (!service)
-        return json(context, 501, { title: 'Refund export service not configured.', status: 501 });
-      const body = await bodyRecord(context);
-      const purpose = asString(body.purpose) ?? '';
-      if (purpose.trim().length === 0 || purpose.length > 500)
-        return validationError(context, 'purpose is required and must be at most 500 characters.');
-      const result = await service.export({
-        actorUserId: guard.userId,
-        actorRole: guard.role,
-        purpose,
-        includeExported: body.includeExported === true,
-      });
-      return context.body(result.csv, 200, {
-        'Content-Type': 'text/csv; charset=utf-8',
-        'Content-Disposition': `attachment; filename="refund-export-${result.batchId}.csv"`,
-        'X-Refund-Export-Batch-Id': result.batchId,
-        'X-Refund-Export-Sha256': result.sha256,
-      });
-    } catch (error: unknown) {
-      if (error instanceof HttpProblemError) throw error;
-      console.error('Backend Export Error:', error);
-      const detail = error instanceof Error ? error.message : 'Failed to complete the request.';
-      if (detail.includes('eligible')) {
-        return json(context, 400, { title: 'Export failed', status: 400, detail });
-      }
-      return json(context, 500, { title: 'Internal Server Error', status: 500, detail });
-    }
+    const guard = await requirePermission(context, registry, 'case.export');
+    if (guard instanceof Response) return guard;
+    const service = registry.services.refundExports;
+    if (!service)
+      return json(context, 501, { title: 'Refund export service not configured.', status: 501 });
+    const body = await bodyRecord(context);
+    const purpose = asString(body.purpose) ?? '';
+    if (purpose.trim().length === 0 || purpose.length > 500)
+      return validationError(context, 'purpose is required and must be at most 500 characters.');
+    const result = await service.export({
+      actorUserId: guard.userId,
+      actorRole: guard.role,
+      purpose,
+      includeExported: body.includeExported === true,
+    });
+    return context.body(result.csv, 200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': `attachment; filename="refund-export-${result.batchId}.csv"`,
+      'X-Refund-Export-Batch-Id': result.batchId,
+      'X-Refund-Export-Sha256': result.sha256,
+    });
   });
+
   // ---- Reportability review close (review.close) ----
 
   // ---- case escalations ----------------------------------------------------

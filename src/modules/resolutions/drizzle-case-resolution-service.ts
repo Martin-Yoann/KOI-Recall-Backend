@@ -251,16 +251,26 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
       });
       return result;
     } catch (error) {
-      if (error instanceof ResolutionPolicyViolationError)
+      if (error instanceof ResolutionPolicyViolationError) {
+        const [caseRow] = await this.handle.db
+          .select({ reference: recallCases.publicReference })
+          .from(recallCases)
+          .where(eq(recallCases.id, input.caseId))
+          .limit(1);
+        if (!caseRow)
+          throw new DataIntegrityError(
+            'Resolution denial audit could not resolve the case reference.',
+          );
         await this.denialAudit.record({
           actorUserId: input.actorUserId,
           actorRole: input.actorRole,
           action: 'resolution.approve',
           resourceType: 'case',
-          resourceId: input.caseId,
+          resourceId: caseRow.reference,
           outcome: 'denied',
           reasonCode: error.reasonCode,
         });
+      }
       throw error;
     }
   }

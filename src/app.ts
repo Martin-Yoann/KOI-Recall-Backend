@@ -45,9 +45,7 @@ export interface AppDependencies {
   rateLimiter?: RateLimiter;
   registry?: ApplicationRegistry;
   /**
-   * Liveness/readiness probe. Defaults to checking that the required
-   * configuration (DATABASE_URL) is present; deployments may inject a real
-   * database connectivity check (O6/T6.3).
+   * Optional override for the registry database readiness probe.
    */
   readyCheck?: () => Promise<boolean>;
 }
@@ -150,13 +148,15 @@ export function createApp(dependencies: AppDependencies = {}) {
   );
   app.use('/webhooks/*', bodyLimit(DEFAULT_WEBHOOK_BODY_LIMIT));
 
-  // T6.3 (O6): liveness no longer claims a skeleton phase; readiness checks
-  // the required configuration (and, when injected, real connectivity).
+  // Liveness is independent of database availability. Readiness probes real SQL.
   app.get('/health/live', (context) => context.json({ status: 'ok', service: 'koi-recall-api' }));
   const readyCheck =
-    dependencies.readyCheck ?? (() => Promise.resolve(config.DATABASE_URL !== undefined));
+    dependencies.readyCheck ?? registry.readyCheck ?? (() => Promise.resolve(false));
   app.get('/health/ready', async (context) => {
-    const ready = await readyCheck();
+    context.header('Cache-Control', 'no-store');
+    const ready = await Promise.resolve()
+      .then(readyCheck)
+      .catch(() => false);
     return ready
       ? context.json({ status: 'ok', service: 'koi-recall-api' }, 200)
       : context.json(
