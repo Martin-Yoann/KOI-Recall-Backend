@@ -14,7 +14,7 @@
 
 管理后台域名不是 API。两个 Next.js 项目的生产 `NEXT_PUBLIC_API_URL` 均明确指向上述独立 API。API 的 `CONSUMER_WEB_BASE_URL` 从旧域名改为新消费者网站，覆盖后续验证、重置密码及业务邮件中由此配置生成的链接。`WEB_REVALIDATE_URL` 已指向新网站，保持原有共享密钥。
 
-API 生产跨域白名单加入新 www、根域名及 admin 来源，同时保留已验证可访问的旧 www、旧根域名、旧 admin 和两个项目默认 vercel.app 来源；不使用通配符，也不开放生产环境的 localhost 来源。
+API 生产跨域白名单允许新 www、根域名及 admin 来源，以及两个项目默认 vercel.app 来源；不使用通配符，也不开放生产环境的 localhost 来源。用户确认旧域名不再保留后，已移除旧 www、旧根域名和旧 admin 三个来源，不再信任停用的域名。
 
 唯一 Owner 账号仍为 `admin@koi-platform.com`。网站域名迁移不改变数据库账号、角色、授权或历史申请。浏览器登录信息按网站来源隔离，新域名首次使用需要重新登录，旧域名登录信息不会自动迁移。
 
@@ -34,6 +34,10 @@ API 生产跨域白名单加入新 www、根域名及 admin 来源，同时保�
 新域名使用 Resend 当前提供的 Forge CNAME 配置，不照搬旧版 send 子域名的 MX/TXT 示例。DMARC 从不拦截的策略开始；此处未配置报告收件地址，因此不宣称已建立 DMARC 报告收集。
 
 生产 `RESEND_FROM_EMAIL` 切换为用户提供的 `recall@koiimporterinc.com`。Resend 负责系统发信，Zoho 继续负责现有收信。发信域名验证通过不代表已核对 Zoho 中该具体邮箱的创建、别名或回复收信；需在 Zoho 单独确认。未修改已发布活动文案、客服资料或历史邮件。
+
+新域名测试邮件已从 `recall@koiimporterinc.com` 通过应用现有 Resend 适配器发往用户授权的专用测试邮箱，服务商显示 delivered，用户确认收件箱收到。测试内容的前台、后台链接均使用新域名。此验证覆盖发信与送达，不代表已测试消费者回复邮件到 Zoho。
+
+旧域名 `koiimprtinc.com` 的 DNS 由 Hostinger 管理，旧 www 当前无法解析。用户明确不再保留旧域名，因此不设置旧站跳转、不续费或更改旧 DNS。过去邮件中的旧链接不会自动改写；需要从新网站重新获取验证、重置密码等链接。未批量重发历史业务邮件。
 
 ## 发布与验证范围
 
