@@ -344,8 +344,13 @@ paths:
                       - quantity
                     type: object
                   type: array
+                reason:
+                  maxLength: 1000
+                  minLength: 10
+                  type: string
               required:
                 - items
+                - reason
                 - expectedVersion
               type: object
       responses:

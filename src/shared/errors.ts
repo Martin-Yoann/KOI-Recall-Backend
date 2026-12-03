@@ -49,6 +49,12 @@ export class RefundExportDisabledError extends HttpProblemError {
   }
 }
 
+export class ReplacementAccessDeniedError extends HttpProblemError {
+  readonly status = 403;
+  readonly type = problemType('replacement-access-denied');
+  readonly title = 'Forbidden';
+}
+
 /** A problem type URI under the API's canonical problem namespace. */
 export function problemType(suffix: string): string {
   return `${PROBLEM_TYPE_BASE}${suffix}`;

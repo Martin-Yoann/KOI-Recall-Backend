@@ -12,6 +12,8 @@ import {
   caseResolutions,
   communications,
   idempotencyRecords,
+  incidents,
+  reportabilityReviews,
   outboxEvents,
   recallCampaigns,
   recallCases,
@@ -192,6 +194,10 @@ describe.skipIf(!enabled)(
       const ids = cases.map((c) => c.id),
         refs = cases.map((c) => c.ref);
       if (ids.length) {
+        await handle.db
+          .delete(reportabilityReviews)
+          .where(inArray(reportabilityReviews.caseId, ids));
+        await handle.db.delete(incidents).where(inArray(incidents.caseId, ids));
         await handle.db.delete(idempotencyRecords).where(inArray(idempotencyRecords.caseId, ids));
         await handle.db.delete(outboxEvents).where(inArray(outboxEvents.aggregateId, ids));
         await handle.db.delete(communications).where(inArray(communications.caseId, ids));
@@ -299,6 +305,69 @@ describe.skipIf(!enabled)(
         },
       });
     }
+
+    it.each(['submitted', 'escalated', 'triage', 'under_review', 'need_info'] as const)(
+      'R1: %s retains its primary action with matching list/detail snapshots',
+      async (status) => {
+        for (const version of [versions.empty, versions.unknown, versions.refund]) {
+          const c = await makeCase(version);
+          const pending = status !== 'need_info';
+          await handle.db
+            .update(recallCases)
+            .set({ status, incidentFlag: pending, subtype: pending ? 'injury_hazard' : 'standard' })
+            .where(eq(recallCases.id, c.id));
+          if (pending) {
+            const encrypted = await crypto.encrypt('Isolated R1 safety review fixture');
+            const [incident] = await handle.db
+              .insert(incidents)
+              .values({
+                caseId: c.id,
+                answer: 'yes',
+                eventTypes: ['injury'],
+                narrativeKeyVersion: encrypted.keyVersion,
+                narrativeEncrypted: encrypted.value,
+                occurredDateUnknown: true,
+                companyObtainedAt: new Date(),
+              })
+              .returning();
+            await handle.db
+              .insert(reportabilityReviews)
+              .values({ caseId: c.id, incidentId: incident!.id, status: 'pending' });
+          }
+          const before = await snapshot(c.id);
+          const list = await admin.listCases({ search: c.ref, limit: 10 });
+          const listed = list.cases.find((item) => item.caseReference === c.ref)!.workflow!;
+          expect(listed.currentStage).toBe(
+            pending ? 'compliance_review' : 'awaiting_consumer_information',
+          );
+          expect(listed.nextAction).toBe(
+            pending
+              ? 'Complete the safety incident reportability review.'
+              : 'Wait for and verify requested additional information.',
+          );
+          expect(listed.allowedActions).not.toContain('resolution:approve');
+          expect(listed.blockingReasons.length).toBeGreaterThan(0);
+          for (const piiLevel of ['masked', 'raw'] as const) {
+            for (const reader of [
+              admin,
+              new DrizzleAdminService({
+                db: handle.db,
+                crypto,
+                consumerWebBaseUrl: 'https://example.invalid',
+              }),
+            ]) {
+              const detail = await reader.getCaseDetail({
+                caseReference: c.ref,
+                viewerRole: 'MANAGER',
+                piiLevel,
+              });
+              expect(detail!.workflow).toEqual(listed);
+            }
+          }
+          expect(await snapshot(c.id)).toEqual(before);
+        }
+      },
+    );
 
     it('AC-03/04: pinned and inactive remedies agree between batch/single readers and list/detail at both PII tiers', async () => {
       const batch = await readActiveRemedyCodesByVersionIds(handle.db, [

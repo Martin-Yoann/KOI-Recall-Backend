@@ -82,10 +82,14 @@ export function registerReplacementRoutes(
     return c.json(await service().detail(c.req.param('caseRef'), p));
   });
   app.put('/admin/cases/:caseRef/resolution/replacement-items', async (c) => {
-    const p = await requirePermission(c, registry, 'replacement.shipment.write');
+    const p = await requirePermission(c, registry, 'case.status.transition');
     if (p instanceof Response) return p;
     const b = z
-      .object({ items: replacementItemsSchema, expectedVersion: z.number().int().positive() })
+      .object({
+        items: replacementItemsSchema,
+        reason: z.string().trim().min(10).max(1000),
+        expectedVersion: z.number().int().positive(),
+      })
       .strict()
       .parse(await c.req.json());
     return c.json({ resolution: await service().update(c.req.param('caseRef'), b, p) });

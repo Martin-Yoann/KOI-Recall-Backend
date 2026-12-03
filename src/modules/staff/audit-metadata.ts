@@ -62,6 +62,7 @@ export const AUDIT_METADATA_KEYS = [
   'measure',
   'nextStatus',
   'outcome',
+  'previousQuantity',
   'quantity',
   'reason',
   'reasonCode',

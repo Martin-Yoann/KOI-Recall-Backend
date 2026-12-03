@@ -1,3 +1,4 @@
+import { selectReplacementWindow, readReplacementRows } from './pagination.js';
 import { prepareReplacementDraft } from '../campaigns/replacement-draft.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
@@ -22,6 +23,7 @@ import type { SensitiveDataCryptoPort } from '../../platform/crypto/port.js';
 import {
   ClaimConflictError,
   ClaimValidationError,
+  ReplacementAccessDeniedError,
   ResourceNotFoundError,
 } from '../../shared/errors.js';
 import type { StaffPrincipal } from '../staff/service.js';
@@ -58,6 +60,7 @@ export class ReplacementFulfillmentService {
     tx: DatabaseExecutor,
     p: Pick<StaffPrincipal, 'userId'>,
     permissions: Permission[],
+    forbiddenOnDenial = false,
   ) {
     const [user] = await tx
       .select()
@@ -69,6 +72,8 @@ export class ReplacementFulfillmentService {
       .from(staffAccessPolicy)
       .where(eq(staffAccessPolicy.id, 1))
       .for('share');
+    if ((!user || user.status !== 'active' || !policy) && forbiddenOnDenial)
+      throw new ReplacementAccessDeniedError('Staff access is no longer active.');
     if (!user || user.status !== 'active' || !policy)
       throw new ClaimValidationError('Staff access is no longer active.');
     const grants = effectivePermissions(
@@ -77,6 +82,8 @@ export class ReplacementFulfillmentService {
       user.isOwner,
       user.accessRoleIds,
     );
+    if (permissions.some((permission) => !grants.includes(permission)) && forbiddenOnDenial)
+      throw new ReplacementAccessDeniedError('Required replacement permissions were revoked.');
     if (permissions.some((permission) => !grants.includes(permission)))
       throw new ClaimValidationError('Required replacement permissions were revoked.');
     return { userId: user.id, role: user.role, isOwner: user.isOwner };
@@ -109,97 +116,68 @@ export class ReplacementFulfillmentService {
     return { ...row, campaignSlug: campaign?.slug ?? '', contact, ...evaluation };
   }
   private async matching(tx: DatabaseExecutor, f: ReplacementFilter, refs?: string[]) {
-    const rows = await tx
-      .select({ id: recallCases.id })
-      .from(recallCases)
-      .innerJoin(caseResolutions, eq(caseResolutions.caseId, recallCases.id))
-      .where(
-        and(
-          eq(caseResolutions.requestedType, 'replacement'),
-          ...(['pending', 'missing_info'].includes(f.stage ?? '')
-            ? [
-                eq(caseResolutions.workflowVersion, 'no_return_v1'),
-                eq(caseResolutions.status, 'approved'),
-                eq(caseResolutions.approvedType, 'replacement'),
-                eq(recallCases.status, 'approved'),
-                isNull(caseResolutions.shipmentId),
-              ]
-            : []),
-          ...(f.stage === 'legacy_review' ? [isNull(caseResolutions.workflowVersion)] : []),
-          ...(f.stage === 'shipped'
-            ? [
-                eq(caseResolutions.workflowVersion, 'no_return_v1'),
-                sql`${caseResolutions.shipmentId} is not null`,
-              ]
-            : []),
-
-          ...(refs ? [inArray(recallCases.publicReference, refs)] : []),
-          ...(f.campaignId ? [eq(recallCases.campaignId, f.campaignId)] : []),
-          ...(f.caseReference
-            ? [eq(recallCases.publicReference, f.caseReference.trim().toUpperCase())]
-            : []),
-          ...(f.trackingNumber
-            ? [eq(caseResolutions.trackingNumber, f.trackingNumber.trim())]
-            : []),
-          ...(f.approvedFrom
-            ? [sql`${caseResolutions.approvedAt} >= ${new Date(f.approvedFrom)}`]
-            : []),
-          ...(f.approvedTo
-            ? [sql`${caseResolutions.approvedAt} <= ${new Date(f.approvedTo)}`]
-            : []),
-        ),
-      )
-      .orderBy(desc(recallCases.submittedAt))
-      .limit(1001);
-    if (rows.length > 1000)
-      throw new ClaimValidationError('Narrow the filter to at most 1000 cases.');
-    return Promise.all(rows.map((row) => this.state(tx, row.id)));
+    const window = await selectReplacementWindow(
+      tx,
+      this.crypto,
+      f,
+      { offset: 0, limit: 1001, countAll: false },
+      refs,
+    );
+    if (window.total > 1000)
+      throw new ClaimValidationError('Narrow the export to at most 1000 cases.');
+    return readReplacementRows(tx, this.crypto, window.ids);
   }
   async list(f: ReplacementFilter) {
-    const all = await this.matching(this.handle.db, f);
-    const rows = all.filter((s) => !f.stage || s.stage === f.stage);
-    const page = Math.max(1, f.page ?? 1);
-    const currentRows = rows.slice((page - 1) * 25, page * 25);
-    const notices = currentRows.length
-      ? await this.handle.db
-          .select({ caseId: communications.caseId, status: communications.status })
-          .from(communications)
-          .where(
-            and(
-              inArray(
-                communications.caseId,
-                currentRows.map((s) => s.c.id),
+    return this.handle.transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level repeatable read read only`);
+      const page = Math.max(1, f.page ?? 1);
+      const { ids, total } = await selectReplacementWindow(tx, this.crypto, f, {
+        offset: (page - 1) * 25,
+        limit: 25,
+        countAll: true,
+      });
+      const currentRows = await readReplacementRows(tx, this.crypto, ids);
+      const notices = currentRows.length
+        ? await tx
+            .select({ caseId: communications.caseId, status: communications.status })
+            .from(communications)
+            .where(
+              and(
+                inArray(
+                  communications.caseId,
+                  currentRows.map((s) => s.c.id),
+                ),
+                sql`${communications.messageKey} like 'replacement-%'`,
               ),
-              sql`${communications.messageKey} like 'replacement-%'`,
-            ),
-          )
-          .orderBy(desc(communications.createdAt))
-      : [];
-    return {
-      total: rows.length,
-      page,
-      pageSize: 25,
-      items: currentRows.map((s) => ({
-        notificationStatus: notices.find((n) => n.caseId === s.c.id)?.status ?? null,
-        caseReference: s.c.publicReference,
-        campaignId: s.c.campaignId,
-        campaignSlug: s.campaignSlug,
-        caseStatus: s.c.status,
-        stage: s.stage,
-        blockers: s.blockers,
-        version: s.r.version,
-        workflowVersion: s.r.workflowVersion,
-        replacementPolicy: s.r.replacementPolicy,
-        replacementItems: s.r.replacementItems,
-        approvedAt: s.r.approvedAt,
-        carrierCode: s.r.carrierCode,
-        carrierName: s.r.carrierName,
-        trackingNumber: s.r.trackingNumber,
-        shippedAt: s.r.shippedAt,
-        shipmentId: s.r.shipmentId,
-        shipmentRevision: s.r.shipmentRevision,
-      })),
-    };
+            )
+            .orderBy(desc(communications.createdAt))
+        : [];
+      return {
+        total,
+        page,
+        pageSize: 25,
+        items: currentRows.map((s) => ({
+          notificationStatus: notices.find((n) => n.caseId === s.c.id)?.status ?? null,
+          caseReference: s.c.publicReference,
+          campaignId: s.c.campaignId,
+          campaignSlug: s.campaignSlug,
+          caseStatus: s.c.status,
+          stage: s.stage,
+          blockers: s.blockers,
+          version: s.r.version,
+          workflowVersion: s.r.workflowVersion,
+          replacementPolicy: s.r.replacementPolicy,
+          replacementItems: s.r.replacementItems,
+          approvedAt: s.r.approvedAt,
+          carrierCode: s.r.carrierCode,
+          carrierName: s.r.carrierName,
+          trackingNumber: s.r.trackingNumber,
+          shippedAt: s.r.shippedAt,
+          shipmentId: s.r.shipmentId,
+          shipmentRevision: s.r.shipmentRevision,
+        })),
+      };
+    });
   }
   async detail(ref: string, p: StaffPrincipal) {
     return this.handle.transaction(async (tx) => {
@@ -273,10 +251,19 @@ export class ReplacementFulfillmentService {
   ) {
     // The resolution writer uses this same transaction, including permission and case locks.
     return this.handle.transaction(async (tx) => {
-      await this.assertActor(tx, p, [
-        'replacement.shipment.write',
-        ...(input.contact ? ['case.detail.read_pii_raw' as const] : []),
-      ]);
+      const actor = await this.assertActor(
+        tx,
+        p,
+        [
+          ...(input.items ? ['case.status.transition' as const] : []),
+          ...(input.contact
+            ? ['replacement.shipment.write' as const, 'case.detail.read_pii_raw' as const]
+            : []),
+        ],
+        true,
+      );
+      if (Boolean(input.items) === Boolean(input.contact))
+        throw new ClaimValidationError('Update either approved quantity or delivery contact.');
       const service = new DrizzleCaseResolutionService(
         { ...this.handle, db: tx as never, transaction: async (work) => work(tx) },
         this.crypto,
@@ -284,8 +271,8 @@ export class ReplacementFulfillmentService {
       return service.updateReplacementDetails({
         ...input,
         caseId: await this.caseId(tx, ref),
-        actorUserId: p.userId,
-        actorRole: p.role,
+        actorUserId: actor.userId,
+        actorRole: actor.role,
       });
     });
   }
@@ -327,6 +314,8 @@ export class ReplacementFulfillmentService {
       await this.assertActor(tx, p, ['replacement.export', 'case.detail.read_pii_raw']);
       const all = await this.matching(tx, { ...f, stage: 'pending' }, refs);
       const valid = all.filter((s) => s.exportable);
+      if (valid.length > 1000)
+        throw new ClaimValidationError('Narrow the export to at most 1000 cases.');
       if (refs && (all.length !== refs.length || valid.length !== refs.length)) {
         const validReferences = new Set(valid.map((s) => s.c.publicReference));
         throw new ClaimValidationError(
@@ -566,7 +555,7 @@ export class ReplacementFulfillmentService {
             s.r.shipmentId &&
             s.r.carrierCode === carrierCode &&
             s.r.trackingNumber === parsed.trackingNumber &&
-            s.r.shippedAt!.toISOString() === shippedAt;
+            s.r.shippedAt!.getTime() === new Date(shippedAt).getTime();
           if (!same && !carrier?.enabled) throw new Error('carrier');
           if (!same && !s.shippable) throw new Error('not_ready');
           normalized = {
@@ -746,10 +735,14 @@ export class ReplacementFulfillmentService {
           const input = JSON.parse(
             await this.crypto.decrypt({ value: row.encryptedInput, keyVersion: row.keyVersion }),
           ) as NormalizedShipmentRow;
+          const { shippedAt, shippedAtProvided, ...shipmentInput } = input;
           const result = await this.resolutions.recordReplacementShipmentInTransaction(tx, {
-            ...input,
+            ...shipmentInput,
             caseId: await this.caseId(tx, input.caseReference),
-            shippedAt: new Date(input.shippedAt),
+            // Only an explicit false means the CSV omitted its date. Keep older
+            // rows without the marker conservative; do not invent their intent.
+            // The writer chooses/reuses an omitted date under the case lock.
+            ...(shippedAtProvided === false ? {} : { shippedAt: new Date(shippedAt) }),
             actorUserId: actor.userId,
             actorRole: actor.role,
           });

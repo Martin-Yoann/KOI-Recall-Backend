@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deriveResolutionPolicy } from '../src/modules/resolutions/campaign-remedy-policy.js';
 
 import {
   evaluate,
@@ -28,6 +29,141 @@ function resolution(
     ...fields,
   };
 }
+
+describe('R1: remedy anomalies preserve the current stage priority', () => {
+  const anomalyPolicies = [
+    ['missing', undefined],
+    [
+      'empty',
+      deriveResolutionPolicy({
+        campaignVersionId: 'pinned',
+        activeRemedyCodes: [],
+        requestedType: 'replacement',
+        approvedType: null,
+      }),
+    ],
+    [
+      'unknown',
+      deriveResolutionPolicy({
+        campaignVersionId: 'pinned',
+        activeRemedyCodes: ['unknown'],
+        requestedType: 'replacement',
+        approvedType: null,
+      }),
+    ],
+    [
+      'type mismatch',
+      deriveResolutionPolicy({
+        campaignVersionId: 'pinned',
+        activeRemedyCodes: ['refund'],
+        requestedType: 'replacement',
+        approvedType: null,
+      }),
+    ],
+  ] as const;
+  for (const [label, resolutionPolicy] of anomalyPolicies) {
+    const policyFields = resolutionPolicy ? { resolutionPolicy } : {};
+    it.each(['submitted', 'escalated', 'triage', 'under_review'] as const)(
+      `keeps pending safety review for %s with ${label} remedy policy`,
+      (caseStatus) => {
+        const snapshot = evaluate(
+          state({
+            caseStatus,
+            incidentFlag: true,
+            subtype: 'injury_hazard',
+            reportabilityStatus: 'pending',
+            resolution: resolution(),
+            ...policyFields,
+          }),
+        );
+        expect(snapshot.currentStage).toBe('compliance_review');
+        expect(snapshot.responsibleDepartment).toBe('compliance');
+        expect(snapshot.nextAction).toBe('Complete the safety incident reportability review.');
+        expect(snapshot.allowedActions).not.toContain('resolution:approve');
+        expect(snapshot.blockingReasons.length).toBeGreaterThan(0);
+      },
+    );
+    it(`keeps information-request guidance with ${label} remedy policy`, () => {
+      const snapshot = evaluate(
+        state({ caseStatus: 'need_info', resolution: resolution(), ...policyFields }),
+      );
+      expect(snapshot.currentStage).toBe('awaiting_consumer_information');
+      expect(snapshot.nextAction).toBe('Wait for and verify requested additional information.');
+      expect(snapshot.allowedActions).not.toContain('resolution:approve');
+      expect(snapshot.blockingReasons.length).toBeGreaterThan(0);
+    });
+    it.each([
+      'submitted',
+      'triage',
+      'under_review',
+      'closure_review',
+      'closed',
+      'rejected',
+      'duplicate',
+      'withdrawn',
+    ] as const)(`keeps the ordinary %s stage with ${label} remedy policy`, (caseStatus) => {
+      const base = evaluate(state({ caseStatus, resolution: resolution() }));
+      const snapshot = evaluate(state({ caseStatus, resolution: resolution(), ...policyFields }));
+      expect(snapshot.currentStage).toBe(base.currentStage);
+      expect(snapshot.nextAction).toBe(base.nextAction);
+      expect(snapshot.responsibleDepartment).toBe(base.responsibleDepartment);
+      expect(snapshot.publicStatus).toBe(base.publicStatus);
+      expect(snapshot.allowedActions).not.toContain('resolution:approve');
+    });
+  }
+  it.each([
+    ['replacement only', ['replacement'], 'replacement', 'Approve a Replacement resolution.', true],
+    ['refund only', ['refund'], 'refund', 'Approve a Refund resolution.', true],
+    [
+      'both remedies',
+      ['replacement', 'refund'],
+      'replacement',
+      'Approve a Replacement or Refund resolution.',
+      true,
+    ],
+    [
+      'empty policy',
+      [],
+      'replacement',
+      'Verify the campaign remedy configuration and the recorded request before approval.',
+      false,
+    ],
+    [
+      'unknown remedy',
+      ['unknown'],
+      'replacement',
+      'Verify the campaign remedy configuration and the recorded request before approval.',
+      false,
+    ],
+    [
+      'type mismatch',
+      ['replacement'],
+      'refund',
+      'Verify the campaign remedy configuration and the recorded request before approval.',
+      false,
+    ],
+  ] as const)(
+    'retains resolution-approval guidance for %s',
+    (_label, codes, requestedType, nextAction, allowed) => {
+      const snapshot = evaluate(
+        state({
+          caseStatus: 'approved',
+          resolution: resolution({ requestedType }),
+          resolutionPolicy: deriveResolutionPolicy({
+            campaignVersionId: 'pinned',
+            activeRemedyCodes: [...codes],
+            requestedType,
+            approvedType: null,
+          }),
+        }),
+      );
+      expect(snapshot.currentStage).toBe('resolution_approval');
+      expect(snapshot.nextAction).toBe(nextAction);
+      expect(snapshot.allowedActions.includes('resolution:approve')).toBe(allowed);
+      expect(snapshot.allowedActions).toContain('resolution:cancel');
+    },
+  );
+});
 
 describe('CaseWorkflowPolicy — stage mapping (ADR redesign §7)', () => {
   it('maps submitted → intake_review / customer_service', () => {

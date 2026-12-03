@@ -347,16 +347,18 @@ function publicStatus(state: WorkflowCaseState): PublicCaseStatus {
 export function evaluate(state: WorkflowCaseState): WorkflowSnapshot {
   // stageKey only ever returns a key present in STAGE_RULES; the assertion keeps
   // `noUncheckedIndexedAccess` happy without weakening the return type.
-  const rule = STAGE_RULES[stageKey(state)]!;
+  const stage = stageKey(state);
+  const rule = STAGE_RULES[stage]!;
   const transitions = allowedCaseTransitions(state);
 
   const block = approvalBlock(state);
   const types = state.resolutionPolicy?.allowedApprovalTypes ?? [];
-  const nextAction = block
-    ? 'Verify the campaign remedy configuration and the recorded request before approval.'
-    : stageKey(state) === 'resolution_approval' && types.length === 1
-      ? `Approve a ${types[0] === 'replacement' ? 'Replacement' : 'Refund'} resolution.`
-      : rule.nextAction;
+  const nextAction =
+    stage === 'resolution_approval' && block
+      ? 'Verify the campaign remedy configuration and the recorded request before approval.'
+      : stage === 'resolution_approval' && types.length === 1
+        ? `Approve a ${types[0] === 'replacement' ? 'Replacement' : 'Refund'} resolution.`
+        : rule.nextAction;
   return {
     currentStage: rule.currentStage,
     responsibleDepartment: rule.responsibleDepartment,

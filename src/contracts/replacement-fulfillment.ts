@@ -148,7 +148,15 @@ export function registerReplacementContracts(registry: OpenAPIHono['openAPIRegis
     'Confirm the single replacement SKU and approved quantity',
     {
       params: reference,
-      ...body(z.object({ items: replacementItemsSchema, expectedVersion: version }).strict()),
+      ...body(
+        z
+          .object({
+            items: replacementItemsSchema,
+            reason: z.string().trim().min(10).max(1000),
+            expectedVersion: version,
+          })
+          .strict(),
+      ),
     },
   );
   register(

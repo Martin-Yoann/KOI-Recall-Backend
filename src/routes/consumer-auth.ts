@@ -1,4 +1,8 @@
 import type { ReplacementPublicView } from '../modules/replacement-fulfillment/types.js';
+import {
+  consumerClaimProgress,
+  type ConsumerClaimStatus,
+} from '../modules/cases/consumer-claim-progress.js';
 import { readReplacementPublicView } from '../modules/replacement-fulfillment/public-reader.js';
 // ============================================================
 // KOI Recall — Consumer Auth Routes (Phase 2)
@@ -114,16 +118,6 @@ function toPublic(
 type ConsumerUserRow = typeof consumerUsers.$inferSelect;
 type ConsumerIdentity = ConsumerUserRow & { sessionId: string; claimsAccessVerified: boolean };
 
-type ConsumerClaimStatus =
-  | 'submitted'
-  | 'under_review'
-  | 'action_required'
-  | 'verified'
-  | 'remedy_issued'
-  | 'resolved'
-  | 'closed'
-  | 'rejected';
-
 interface ConsumerClaimSummary {
   replacement?: ReplacementPublicView | null;
   id: string;
@@ -150,7 +144,10 @@ interface ConsumerClaimSummary {
   evidenceCount: number;
   submittedAt: string;
   updatedAt: string;
+  /** Compatibility alias for the evidenced case closure time, not fulfillment. */
   resolutionDate?: string;
+  caseClosedAt?: string;
+  fulfillmentCompletedAt?: string;
 }
 
 async function issueSession(
@@ -228,31 +225,6 @@ function readNullableString(body: Record<string, unknown>, key: string): string 
   return typeof value === 'string' ? value : undefined;
 }
 
-function normalizeClaimStatus(
-  caseStatus: typeof recallCases.$inferSelect.status,
-  resolutionStatus: typeof caseResolutions.$inferSelect.status | null,
-  workflowVersion?: string | null,
-  shipmentId?: string | null,
-): ConsumerClaimStatus {
-  if (caseStatus === 'rejected' || caseStatus === 'duplicate' || caseStatus === 'withdrawn')
-    return 'rejected';
-  if (caseStatus === 'closed')
-    return workflowVersion === 'no_return_v1' && !shipmentId ? 'closed' : 'resolved';
-  if (resolutionStatus === 'externally_completed' && workflowVersion !== 'no_return_v1')
-    return 'resolved';
-  if (
-    resolutionStatus === 'approved' ||
-    caseStatus === 'approved' ||
-    caseStatus === 'closure_review'
-  )
-    return 'remedy_issued';
-  if (caseStatus === 'triage' || caseStatus === 'under_review') return 'under_review';
-  // The review team asked for more information — surface it as a consumer
-  // action item, never as silent progress ("verified" was misleading).
-  if (caseStatus === 'need_info') return 'action_required';
-  return 'submitted';
-}
-
 async function buildConsumerClaim(caseId: string): Promise<ConsumerClaimSummary | null> {
   const handle = db();
   const crypto = cryptoPort();
@@ -322,6 +294,7 @@ async function buildConsumerClaim(caseId: string): Promise<ConsumerClaimSummary 
       .select({
         eventType: caseEvents.eventType,
         data: caseEvents.data,
+        occurredAt: caseEvents.occurredAt,
       })
       .from(caseEvents)
       .where(eq(caseEvents.caseId, caseId))
@@ -368,21 +341,24 @@ async function buildConsumerClaim(caseId: string): Promise<ConsumerClaimSummary 
     remedyTitle: remedyType === 'refund' ? 'Refund' : 'Replacement',
     remedyType,
     ...(refundAmount !== undefined ? { refundAmount } : {}),
-    status: normalizeClaimStatus(
-      joined.caseStatus,
-      joined.resolutionStatus ?? null,
-      joined.workflowVersion,
-      joined.shipmentId,
-    ),
+    ...consumerClaimProgress({
+      caseStatus: joined.caseStatus,
+      resolution: {
+        status: joined.resolutionStatus ?? null,
+        requestedType: joined.resolutionRequestedType,
+        approvedType: joined.resolutionApprovedType,
+        workflowVersion: joined.workflowVersion,
+        shipmentId: joined.shipmentId,
+        completedAt: joined.resolutionCompletedAt,
+      },
+      events: eventRows,
+    }),
     replacement: await readReplacementPublicView(handle.db, caseId),
     ...(infoRequest !== undefined ? { infoRequest } : {}),
     evidenceCount: eventRows.filter((eventRow) => eventRow.eventType === 'document.uploaded')
       .length,
     submittedAt: joined.submittedAt.toISOString(),
     updatedAt: joined.updatedAt.toISOString(),
-    ...(joined.resolutionCompletedAt
-      ? { resolutionDate: joined.resolutionCompletedAt.toISOString() }
-      : {}),
   };
 }
 

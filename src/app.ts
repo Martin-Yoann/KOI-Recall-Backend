@@ -217,10 +217,11 @@ export function createApp(dependencies: AppDependencies = {}) {
   );
 
   app.onError((error, context: Context<AppEnv>) => {
-    if (
-      error instanceof ZodError &&
-      /replacement|shipping-carriers|resolution\/shipment/.test(context.req.path)
-    )
+    const replacementRequest =
+      /^\/admin\/(?:replacements(?:\/|$)|replacement-shipment-imports(?:\/|$)|shipping-carriers(?:\/|$)|cases\/[^/]+\/resolution\/(?:replacement-items|replacement-enrollment|shipment|delivery-contact)(?:\/|$)|campaigns\/[^/]+\/replacement-policy(?:\/|$))/.test(
+        context.req.path,
+      );
+    if (error instanceof ZodError && replacementRequest)
       return context.json(
         {
           type: problemType('validation-error'),
@@ -230,6 +231,7 @@ export function createApp(dependencies: AppDependencies = {}) {
           requestId: context.get('requestId'),
         },
         422,
+        { 'Content-Type': 'application/problem+json' },
       );
     if (error instanceof NotImplementedServiceError) {
       return context.json(problem(context.get('requestId'), error.capability), 501, {
@@ -253,8 +255,8 @@ export function createApp(dependencies: AppDependencies = {}) {
     consoleSafeLogger.error('Unhandled API error', {
       requestId: context.get('requestId'),
       errorCode: error.name,
-      errorMessage: error instanceof Error ? error.message : String(error),
-      stack: error instanceof Error ? error.stack : undefined,
+      // Database messages and stacks can contain contact values or tokens.
+      ...(replacementRequest ? {} : { errorMessage: error.message, stack: error.stack }),
     });
     return context.json(
       {

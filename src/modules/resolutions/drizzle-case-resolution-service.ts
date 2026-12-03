@@ -651,6 +651,12 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
       let contactRevisionId = r.deliveryContactRevisionId;
       let items = r.replacementItems;
       if (input.items) {
+        if (
+          !input.reason?.trim() ||
+          input.reason.trim().length < 10 ||
+          input.reason.trim().length > 1000
+        )
+          throw new ClaimValidationError('Provide an approval reason of 10 to 1000 characters.');
         items = replacementItemsSchema.parse(input.items);
         if (
           !r.replacementPolicy?.replacementSku ||
@@ -660,6 +666,8 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
           throw new ClaimValidationError(
             'The replacement product must match the policy captured at submission.',
           );
+        // Quantity corrections cannot replace the previously captured product line.
+        items = [{ ...items[0]!, lineId: r.replacementItems?.[0]?.lineId ?? items[0]!.lineId }];
       }
       if (input.contact) {
         const contact = deliveryContactSchema.parse(input.contact);
@@ -684,6 +692,7 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
           .returning();
         contactRevisionId = revision!.id;
       }
+      const approvalReason = input.items ? await this.crypto.encrypt(input.reason!.trim()) : null;
       const now = new Date();
       const [updated] = await tx
         .update(caseResolutions)
@@ -703,7 +712,20 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
           : 'replacement.items.confirmed',
         actorType: 'staff',
         actorId: input.actorUserId,
-        data: { version: r.version + 1, ...(items ? { items } : {}), contactRevisionId },
+        data: {
+          version: r.version + 1,
+          ...(items ? { items } : {}),
+          ...(input.items
+            ? {
+                previousQuantity: r.replacementItems?.[0]?.quantity ?? null,
+                quantity: items?.[0]?.quantity,
+              }
+            : {}),
+          contactRevisionId,
+          ...(approvalReason
+            ? { reasonEncrypted: approvalReason.value, reasonKeyVersion: approvalReason.keyVersion }
+            : {}),
+        },
       });
       await this.recordAudit(
         tx,
@@ -715,6 +737,7 @@ export class DrizzleCaseResolutionService implements CaseResolutionService {
         {
           fields: input.contact ? ['deliveryContact'] : ['replacementItems'],
           quantity: items?.[0]?.quantity,
+          ...(input.items ? { previousQuantity: r.replacementItems?.[0]?.quantity ?? null } : {}),
         },
       );
       return toCaseResolution(updated!);
