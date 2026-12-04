@@ -46,8 +46,8 @@ const INK_MUTED = '#a3a3a3';
 const SURFACE_DIM = '#f5f5f5';
 const BORDER = '#e5e5e5';
 
-const BASE_URL = 'https://www.koiimprtinc.com';
-const SUPPORT_EMAIL = 'support@koiimprtinc.com';
+const BASE_URL = 'https://www.koiimporterinc.com';
+const SUPPORT_EMAIL = 'recall@koiimporterinc.com';
 
 const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
