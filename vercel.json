@@ -6,8 +6,8 @@
   "builds": [{ "src": "api/index.ts", "use": "@vercel/node" }],
   "crons": [
     {
-      "path": "/internal/jobs/outbox",
-      "schedule": "0 3 * * *"
+      "path": "/internal/jobs/replacement-fulfillment",
+      "schedule": "* * * * *"
     }
   ]
 }

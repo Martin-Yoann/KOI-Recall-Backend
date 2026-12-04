@@ -237,6 +237,15 @@ export function registerReplacementRoutes(
     const imports = await service().runBatch();
     if (!registry.jobs?.drainOutbox) throw new NotImplementedServiceError('Transactional outbox');
     const outbox = await registry.jobs.drainOutbox();
+    console.info(
+      JSON.stringify({
+        event: 'replacement.jobs.completed',
+        at: new Date().toISOString(),
+        requestId: c.get('requestId'),
+        imports,
+        outbox,
+      }),
+    );
     return c.json({ imports, outbox });
   });
   app.get('/internal/jobs/replacement-imports', async (c) => {
