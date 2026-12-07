@@ -92,7 +92,11 @@ export function registerReplacementRoutes(
       })
       .strict()
       .parse(await c.req.json());
-    return c.json({ resolution: await service().update(c.req.param('caseRef'), b, p) });
+    return c.json({
+      resolution: await service().update(c.req.param('caseRef'), b, p, {
+        requestId: c.get('requestId'),
+      }),
+    });
   });
   app.put('/admin/cases/:caseRef/resolution/delivery-contact', async (c) => {
     const p = await requirePermission(c, registry, 'replacement.shipment.write');
@@ -107,7 +111,11 @@ export function registerReplacementRoutes(
       })
       .strict()
       .parse(await c.req.json());
-    return c.json({ resolution: await service().update(c.req.param('caseRef'), b, p) });
+    return c.json({
+      resolution: await service().update(c.req.param('caseRef'), b, p, {
+        requestId: c.get('requestId'),
+      }),
+    });
   });
   app.post('/admin/replacements/:caseRef/shipment', async (c) => {
     const p = await requirePermission(c, registry, 'replacement.shipment.write');

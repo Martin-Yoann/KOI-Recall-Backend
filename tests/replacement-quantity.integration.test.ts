@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
 import { eq, inArray } from 'drizzle-orm';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, type DatabaseHandle } from '../src/db/client.js';
 import {
   caseResolutions,
@@ -28,6 +28,8 @@ import {
   loadAggregate,
   type ClaimFixture,
 } from './helpers/case-fixture.js';
+import { DrizzleAuditService } from '../src/modules/staff/drizzle-audit-service.js';
+import type { AuditService } from '../src/modules/staff/audit-service.js';
 import { createApp } from '../src/app.js';
 import { createPlaceholderRegistry } from '../src/composition.js';
 import { loadConfig } from '../src/config/env.js';
@@ -155,7 +157,12 @@ describe.skipIf(!enabled)(
         new EmailTriggerService(new DrizzleCommunicationQueueService()),
         'https://web.example',
       );
-      service = new ReplacementFulfillmentService(handle, crypto, writer);
+      service = new ReplacementFulfillmentService(
+        handle,
+        crypto,
+        writer,
+        new DrizzleAuditService(handle.db),
+      );
     });
     beforeEach(async () => {
       fixture = await createClaimFixture(handle);
@@ -214,6 +221,9 @@ describe.skipIf(!enabled)(
       await cleanupClaimFixture(handle, fixture);
     });
     afterAll(async () => {
+      await handle.db
+        .delete(adminAuditEvents)
+        .where(inArray(adminAuditEvents.actorUserId, [reviewerId, logisticsId]));
       await handle.db.delete(shippingCarriers).where(eq(shippingCarriers.code, 'test-carrier'));
       await handle.db
         .update(staffAccessPolicy)
@@ -254,10 +264,11 @@ describe.skipIf(!enabled)(
         .where(eq(adminAuditEvents.resourceId, ref));
       return {
         resolution,
+        case: aggregate.case,
         events: aggregate.events,
         mail: aggregate.communications,
         outbox: aggregate.outbox,
-        audit,
+        audit: audit.filter((row) => row.outcome === 'success'),
       };
     }
     function appFor(actor: StaffPrincipal) {
@@ -267,7 +278,7 @@ describe.skipIf(!enabled)(
         resolveSession: () => Promise.resolve({ ...actor, expiresAt: '2099-01-01T00:00:00Z' }),
         touchSession: async () => {},
       } as unknown as StaffService;
-      registry.services.audit = { record: async () => {} } as never;
+      registry.services.audit = new DrizzleAuditService(handle.db);
       return createApp({
         registry,
         config: loadConfig({ APP_ENV: 'local', CORS_ALLOWED_ORIGINS: 'http://localhost:3000' }),
@@ -280,6 +291,216 @@ describe.skipIf(!enabled)(
         body: JSON.stringify(body),
       });
     }
+
+    async function denied(db = handle.db) {
+      return (
+        await db.select().from(adminAuditEvents).where(eq(adminAuditEvents.resourceId, ref))
+      ).filter((row) => row.outcome === 'denied');
+    }
+    const stale = () => ({
+      ...logistics,
+      permissions: ['case.status.transition'] as NonNullable<StaffPrincipal['permissions']>,
+    });
+    it('A02 records account inactivity independently without business writes', async () => {
+      const before = await snapshot();
+      await handle.db
+        .update(staffUsers)
+        .set({ status: 'disabled' })
+        .where(eq(staffUsers.id, reviewerId));
+      try {
+        expect((await request(reviewer, update())).status).toBe(403);
+        expect(await denied()).toMatchObject([
+          { reasonCode: 'account_inactive', actorUserId: reviewerId },
+        ]);
+        expect(await snapshot()).toEqual(before);
+      } finally {
+        await handle.db
+          .update(staffUsers)
+          .set({ status: 'active' })
+          .where(eq(staffUsers.id, reviewerId));
+      }
+    });
+    it('A03 guard denial writes exactly one permission audit without invoking the service', async () => {
+      const spy = vi.spyOn(service, 'update');
+      try {
+        const before = await handle.db
+          .select()
+          .from(adminAuditEvents)
+          .where(eq(adminAuditEvents.actorUserId, logisticsId));
+        expect((await request(logistics, update())).status).toBe(403);
+        const rows = await handle.db
+          .select()
+          .from(adminAuditEvents)
+          .where(eq(adminAuditEvents.actorUserId, logisticsId));
+        const added = rows.filter((row) => !before.some((previous) => previous.id === row.id));
+        expect(added).toHaveLength(1);
+        expect(added[0]).toMatchObject({
+          action: 'case.status.transition',
+          resourceType: 'permission',
+          resourceId: 'case.status.transition',
+          outcome: 'denied',
+        });
+        expect(spy).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    it.each(['replacement.shipment.write', 'case.detail.read_pii_raw'] as const)(
+      'A05 rechecks revoked contact permission %s',
+      async (permission) => {
+        const [stored] = await handle.db
+          .select()
+          .from(staffAccessPolicy)
+          .where(eq(staffAccessPolicy.id, 1));
+        const changed = structuredClone(stored!.policy);
+        changed.roles.role_r2logistics!.permissions =
+          changed.roles.role_r2logistics!.permissions.filter((p) => p !== permission);
+        const before = await snapshot();
+        await handle.db
+          .update(staffAccessPolicy)
+          .set({ policy: changed })
+          .where(eq(staffAccessPolicy.id, 1));
+        try {
+          const response = await appFor(logistics).request(
+            `/admin/cases/${ref}/resolution/delivery-contact`,
+            {
+              method: 'PUT',
+              headers: { Authorization: 'Bearer isolated', 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                expectedVersion: 1,
+                contact: {
+                  firstName: 'Verified',
+                  lastName: 'Recipient',
+                  phone: '123456789',
+                  address: {
+                    line1: '2 Verified Street',
+                    city: 'Austin',
+                    state: 'TX',
+                    postalCode: '00123',
+                    countryCode: 'US',
+                  },
+                },
+                reason,
+              }),
+            },
+          );
+          expect(response.status).toBe(403);
+          expect(await denied()).toMatchObject([
+            { action: permission, reasonCode: 'permissions_revoked' },
+          ]);
+          expect(await snapshot()).toEqual(before);
+          expect(
+            await handle.db
+              .select()
+              .from(replacementDeliveryContactRevisions)
+              .where(eq(replacementDeliveryContactRevisions.resolutionId, before.resolution!.id)),
+          ).toEqual([]);
+        } finally {
+          await handle.db
+            .update(staffAccessPolicy)
+            .set({ policy: stored!.policy })
+            .where(eq(staffAccessPolicy.id, 1));
+        }
+      },
+    );
+    it('A06 denied audit is committed and visible from an independent connection', async () => {
+      expect((await request(stale(), update())).status).toBe(403);
+      const other = createDatabase(process.env.DATABASE_URL!);
+      try {
+        const rows = await denied(other.db);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]!.occurredAt).toBeInstanceOf(Date);
+      } finally {
+        await other.close();
+      }
+    });
+    it.each(['missing', 'failure'])(
+      'A07 fails closed with safe diagnostics when audit adapter is %s',
+      async (mode) => {
+        const saved = service;
+        const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const before = await snapshot();
+        service = new ReplacementFulfillmentService(
+          handle,
+          crypto,
+          writer,
+          mode === 'missing'
+            ? null
+            : ({
+                record: () => Promise.reject(new Error('SECRET_PROVIDER_DETAIL')),
+              } as unknown as AuditService),
+        );
+        try {
+          const response = await request(stale(), update());
+          expect(response.status).toBe(500);
+          const text = await response.text();
+          const captured = JSON.stringify(logs.mock.calls);
+          expect(captured).toContain(response.headers.get('x-request-id'));
+          expect(captured).toContain('audit_write_failed');
+          expect(text + captured).not.toContain('SECRET_PROVIDER_DETAIL');
+          expect(await denied()).toEqual([]);
+          expect(await snapshot()).toEqual(before);
+        } finally {
+          service = saved;
+          logs.mockRestore();
+        }
+      },
+    );
+    it('A08 keeps sensitive input out of denial metadata, response and logs', async () => {
+      const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const marker = 'PRIVATE_NAME_PHONE_EMAIL_ADDRESS_REASON';
+      try {
+        const response = await appFor(stale()).request(
+          `/admin/cases/${ref}/resolution/replacement-items`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${marker}`,
+              Cookie: marker,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(update({ reason: marker })),
+          },
+        );
+        expect(response.status).toBe(403);
+        expect(
+          JSON.stringify(await denied()) +
+            (await response.text()) +
+            JSON.stringify(logs.mock.calls) +
+            JSON.stringify(info.mock.calls),
+        ).not.toContain(marker);
+        expect((await denied())[0]!.metadata).toEqual({});
+      } finally {
+        logs.mockRestore();
+        info.mockRestore();
+      }
+    });
+    it('A09 records each separate denied HTTP request exactly once', async () => {
+      expect((await request(stale(), update())).status).toBe(403);
+      expect((await request(stale(), update())).status).toBe(403);
+      const rows = await denied();
+      expect(rows).toHaveLength(2);
+      expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    });
+    it('A10 ordinary transaction failures are not misclassified as permission denials', async () => {
+      const before = await snapshot();
+      const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const tx = vi
+        .spyOn(handle, 'transaction')
+        .mockRejectedValueOnce(new Error('PRIVATE_DATABASE_DETAIL'));
+      try {
+        const response = await request(reviewer, update());
+        expect(response.status).toBe(500);
+        expect(await response.text()).not.toContain('PRIVATE_DATABASE_DETAIL');
+        expect(JSON.stringify(logs.mock.calls)).not.toContain('PRIVATE_DATABASE_DETAIL');
+        expect(await denied()).toEqual([]);
+        expect(await snapshot()).toEqual(before);
+      } finally {
+        tx.mockRestore();
+        logs.mockRestore();
+      }
+    });
     it.each([
       { contact: {}, expectedVersion: 1, reason },
       { contact: 'PRIVATE_ADDRESS_SECRET_TOKEN', expectedVersion: 1, reason },
@@ -317,12 +538,44 @@ describe.skipIf(!enabled)(
       expect((await request(logistics, update())).status).toBe(403);
       expect(await snapshot()).toEqual(before);
     });
-    it('rechecks revoked approval grants within the write transaction despite stale session grants', async () => {
+    it('A01 rechecks revoked approval grants within the write transaction despite stale session grants', async () => {
       const before = await snapshot();
-      expect(
-        (await request({ ...logistics, permissions: ['case.status.transition'] }, update())).status,
-      ).toBe(403);
-      expect(await snapshot()).toEqual(before);
+      const [stored] = await handle.db
+        .select()
+        .from(staffAccessPolicy)
+        .where(eq(staffAccessPolicy.id, 1));
+      const revoked = structuredClone(stored!.policy);
+      revoked.roles.role_r2review!.permissions = [];
+      await handle.db
+        .update(staffAccessPolicy)
+        .set({ policy: revoked })
+        .where(eq(staffAccessPolicy.id, 1));
+      try {
+        const response = await request(reviewer, update());
+        expect(response.status).toBe(403);
+        expect(response.headers.get('content-type')).toContain('application/problem+json');
+        expect(await response.json()).toMatchObject({
+          type: expect.stringContaining('replacement-access-denied') as unknown,
+          requestId: response.headers.get('x-request-id'),
+        });
+        expect(await snapshot()).toEqual(before);
+        const rows = await denied();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({
+          actorUserId: reviewerId,
+          actorRole: 'MANAGER',
+          action: 'case.status.transition',
+          resourceType: 'case',
+          resourceId: ref,
+          reasonCode: 'permissions_revoked',
+        });
+        expect(rows[0]!.occurredAt).toBeInstanceOf(Date);
+      } finally {
+        await handle.db
+          .update(staffAccessPolicy)
+          .set({ policy: stored!.policy })
+          .where(eq(staffAccessPolicy.id, 1));
+      }
     });
     it('allows approval-only staff and records previous/new quantity, actor, time and encrypted reason', async () => {
       const before = await snapshot();
@@ -349,6 +602,7 @@ describe.skipIf(!enabled)(
       });
       expect(audit.occurredAt).toBeInstanceOf(Date);
       expect(JSON.stringify(after.audit)).not.toContain(reason);
+      expect(await denied()).toEqual([]);
       expect(after.mail).toEqual(before.mail);
       expect(after.outbox).toEqual(before.outbox);
     });
@@ -364,6 +618,7 @@ describe.skipIf(!enabled)(
     ] as const)('rejects %s without changing the record', async (_label, override, status) => {
       const before = await snapshot();
       expect((await request(reviewer, update(override))).status).toBe(status);
+      expect(await denied()).toEqual([]);
       expect(await snapshot()).toEqual(before);
     });
     it('rejects already shipped cases without changing shipment or quantity', async () => {

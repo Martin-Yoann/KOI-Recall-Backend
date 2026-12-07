@@ -229,6 +229,7 @@ export function createApplicationRegistry(
               handle,
               crypto,
               new DrizzleCaseResolutionService(handle, crypto, emailTrigger, consumerWebBaseUrl),
+              new DrizzleAuditService(handle.db),
             ),
             cases: new DrizzleCaseService({
               handle,

@@ -1,4 +1,7 @@
 import { selectReplacementWindow, readReplacementRows } from './pagination.js';
+import type { AuditService } from '../staff/audit-service.js';
+import { DrizzleAuditService } from '../staff/drizzle-audit-service.js';
+import { consoleSafeLogger } from '../../platform/observability/logger.js';
 import { prepareReplacementDraft } from '../campaigns/replacement-draft.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm';
@@ -25,6 +28,7 @@ import {
   ClaimValidationError,
   ReplacementAccessDeniedError,
   ResourceNotFoundError,
+  DataIntegrityError,
 } from '../../shared/errors.js';
 import type { StaffPrincipal } from '../staff/service.js';
 import type { Permission } from '../staff/permissions.js';
@@ -55,6 +59,7 @@ export class ReplacementFulfillmentService {
     private handle: DatabaseHandle,
     private crypto: SensitiveDataCryptoPort,
     private resolutions: DrizzleCaseResolutionService,
+    private readonly denialAudit: AuditService | null = new DrizzleAuditService(handle.db),
   ) {}
   async assertActor(
     tx: DatabaseExecutor,
@@ -73,7 +78,11 @@ export class ReplacementFulfillmentService {
       .where(eq(staffAccessPolicy.id, 1))
       .for('share');
     if ((!user || user.status !== 'active' || !policy) && forbiddenOnDenial)
-      throw new ReplacementAccessDeniedError('Staff access is no longer active.');
+      throw new ReplacementAccessDeniedError(
+        'Staff access is no longer active.',
+        !user || user.status !== 'active' ? 'account_inactive' : 'access_policy_unavailable',
+        permissions[0],
+      );
     if (!user || user.status !== 'active' || !policy)
       throw new ClaimValidationError('Staff access is no longer active.');
     const grants = effectivePermissions(
@@ -83,7 +92,11 @@ export class ReplacementFulfillmentService {
       user.accessRoleIds,
     );
     if (permissions.some((permission) => !grants.includes(permission)) && forbiddenOnDenial)
-      throw new ReplacementAccessDeniedError('Required replacement permissions were revoked.');
+      throw new ReplacementAccessDeniedError(
+        'Required replacement permissions were revoked.',
+        'permissions_revoked',
+        permissions.find((permission) => !grants.includes(permission)),
+      );
     if (permissions.some((permission) => !grants.includes(permission)))
       throw new ClaimValidationError('Required replacement permissions were revoked.');
     return { userId: user.id, role: user.role, isOwner: user.isOwner };
@@ -248,33 +261,64 @@ export class ReplacementFulfillmentService {
       reason?: string;
     },
     p: StaffPrincipal,
+    context?: { requestId?: string },
   ) {
     // The resolution writer uses this same transaction, including permission and case locks.
-    return this.handle.transaction(async (tx) => {
-      const actor = await this.assertActor(
-        tx,
-        p,
-        [
-          ...(input.items ? ['case.status.transition' as const] : []),
-          ...(input.contact
-            ? ['replacement.shipment.write' as const, 'case.detail.read_pii_raw' as const]
-            : []),
-        ],
-        true,
-      );
-      if (Boolean(input.items) === Boolean(input.contact))
-        throw new ClaimValidationError('Update either approved quantity or delivery contact.');
-      const service = new DrizzleCaseResolutionService(
-        { ...this.handle, db: tx as never, transaction: async (work) => work(tx) },
-        this.crypto,
-      );
-      return service.updateReplacementDetails({
-        ...input,
-        caseId: await this.caseId(tx, ref),
-        actorUserId: actor.userId,
-        actorRole: actor.role,
+    try {
+      return await this.handle.transaction(async (tx) => {
+        const actor = await this.assertActor(
+          tx,
+          p,
+          [
+            ...(input.items ? ['case.status.transition' as const] : []),
+            ...(input.contact
+              ? ['replacement.shipment.write' as const, 'case.detail.read_pii_raw' as const]
+              : []),
+          ],
+          true,
+        );
+        if (Boolean(input.items) === Boolean(input.contact))
+          throw new ClaimValidationError('Update either approved quantity or delivery contact.');
+        const service = new DrizzleCaseResolutionService(
+          { ...this.handle, db: tx as never, transaction: async (work) => work(tx) },
+          this.crypto,
+        );
+        return service.updateReplacementDetails({
+          ...input,
+          caseId: await this.caseId(tx, ref),
+          actorUserId: actor.userId,
+          actorRole: actor.role,
+        });
       });
-    });
+    } catch (error) {
+      if (error instanceof ReplacementAccessDeniedError) {
+        // Awaiting the transaction above guarantees rollback and lock release first.
+        // This adapter is rooted at the independent database, never the nested writer tx.
+        try {
+          if (!this.denialAudit) throw new Error('audit_unavailable', { cause: error });
+          await this.denialAudit.record({
+            actorUserId: p.userId,
+            actorRole: p.role,
+            action:
+              error.permission ??
+              (input.items ? 'case.status.transition' : 'replacement.shipment.write'),
+            resourceType: 'case',
+            resourceId: ref,
+            outcome: 'denied',
+            reasonCode: error.reasonCode,
+          });
+        } catch {
+          consoleSafeLogger.error('Replacement denial audit failed', {
+            ...(context?.requestId ? { requestId: context.requestId } : {}),
+            errorCode: 'audit_write_failed',
+          });
+          throw new DataIntegrityError(
+            'The denied operation could not be recorded in the audit log.',
+          );
+        }
+      }
+      throw error;
+    }
   }
   async ship(
     ref: string,

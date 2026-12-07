@@ -50,6 +50,13 @@ export class RefundExportDisabledError extends HttpProblemError {
 }
 
 export class ReplacementAccessDeniedError extends HttpProblemError {
+  constructor(
+    detail: string,
+    readonly reasonCode = 'permissions_revoked',
+    readonly permission?: string,
+  ) {
+    super(detail);
+  }
   readonly status = 403;
   readonly type = problemType('replacement-access-denied');
   readonly title = 'Forbidden';
