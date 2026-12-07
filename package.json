@@ -35,6 +35,7 @@
     "revalidate:check": "tsx src/scripts/check-revalidate.ts"
   },
   "dependencies": {
+    "@asteasolutions/zod-to-openapi": "8.5.0",
     "@hono/zod-openapi": "1.5.1",
     "@neondatabase/serverless": "^1.1.0",
     "@upstash/ratelimit": "^2.1.0",
@@ -44,6 +45,7 @@
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.12.34",
+    "openapi3-ts": "4.6.1",
     "pg": "^8.22.0",
     "svix": "^1.99.1",
     "yaml": "^2.9.0",
