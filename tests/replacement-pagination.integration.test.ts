@@ -140,86 +140,80 @@ describe.skipIf(!enabled)(
       const invalidAddress = await crypto.encrypt('{}');
       for (let start = 0; start < cases.length; start += 200) {
         const batch = cases.slice(start, start + 200);
-        await handle.db
-          .insert(recallCases)
-          .values(
-            batch.map((c) => ({
-              id: c.id,
-              publicReference: c.ref,
-              campaignId: c.campaignId,
-              campaignVersionId: c.campaignId === campaign ? version : otherVersion,
-              status: 'approved' as const,
-              submittedAt: sql`${c.index % 2 ? '2026-01-01T00:00:00.123789Z' : '2026-01-01T00:00:00.123456Z'}::timestamptz`,
-            })),
-          );
-        await handle.db
-          .insert(caseConsumers)
-          .values(
-            batch
-              .filter((c) => !(c.stage === 'missing_info' && c.index % 3 === 2))
-              .map((c) => ({
-                caseId: c.id,
-                keyVersion: name.keyVersion,
-                firstNameEncrypted: name.value,
-                lastNameEncrypted: name.value,
-                emailEncrypted: name.value,
-                emailLookupHash: c.id,
-                addressLookupHash: c.id,
-                addressEncrypted:
-                  c.stage === 'missing_info' && c.index % 3 === 1
-                    ? invalidAddress.value
-                    : address.value,
-                countryCode: 'US',
-              })),
-          );
-        await handle.db
-          .insert(caseResolutions)
-          .values(
-            batch.map((c) => ({
+        await handle.db.insert(recallCases).values(
+          batch.map((c) => ({
+            id: c.id,
+            publicReference: c.ref,
+            campaignId: c.campaignId,
+            campaignVersionId: c.campaignId === campaign ? version : otherVersion,
+            status: 'approved' as const,
+            submittedAt: sql`${c.index % 2 ? '2026-01-01T00:00:00.123789Z' : '2026-01-01T00:00:00.123456Z'}::timestamptz`,
+          })),
+        );
+        await handle.db.insert(caseConsumers).values(
+          batch
+            .filter((c) => !(c.stage === 'missing_info' && c.index % 3 === 2))
+            .map((c) => ({
               caseId: c.id,
-              requestedType: 'replacement' as const,
-              approvedType: 'replacement' as const,
-              status:
-                c.stage === 'shipped' ? ('externally_completed' as const) : ('approved' as const),
-              workflowVersion: c.stage === 'legacy_review' ? null : 'no_return_v1',
-              replacementPolicy: c.stage === 'legacy_review' ? null : policy,
-              replacementItems:
-                c.stage === 'missing_info' && c.index % 3 === 0
-                  ? null
-                  : [
-                      {
-                        lineId: randomUUID(),
-                        replacementSku: policy.replacementSku,
-                        replacementName: policy.replacementName,
-                        quantity: 3,
-                      },
-                    ],
-              approvedByStaffUserId: principal.userId,
-              approvedAt: new Date(
-                c.stage === 'pending'
-                  ? c.index < 1001
-                    ? '2026-03-03'
-                    : '2026-02-02'
-                  : c.stage === 'missing_info'
-                    ? c.index < 1001
-                      ? '2026-02-02'
-                      : '2026-03-03'
-                    : '2026-01-02',
-              ),
-              ...(c.stage === 'shipped'
-                ? {
-                    shipmentId: randomUUID(),
-                    shipmentRevision: 1,
-                    carrierCode: 'r3-fixture',
-                    carrierName: 'Isolated fixture',
-                    trackingNumber: 'R3-' + c.id,
-                    shippedAt: new Date('2026-01-04'),
-                    completedByStaffUserId: principal.userId,
-                    completedAt: new Date('2026-01-04'),
-                  }
-                : {}),
+              keyVersion: name.keyVersion,
+              firstNameEncrypted: name.value,
+              lastNameEncrypted: name.value,
+              emailEncrypted: name.value,
+              emailLookupHash: c.id,
+              addressLookupHash: c.id,
+              addressEncrypted:
+                c.stage === 'missing_info' && c.index % 3 === 1
+                  ? invalidAddress.value
+                  : address.value,
+              countryCode: 'US',
             })),
-          );
+        );
+        await handle.db.insert(caseResolutions).values(
+          batch.map((c) => ({
+            caseId: c.id,
+            requestedType: 'replacement' as const,
+            approvedType: 'replacement' as const,
+            status:
+              c.stage === 'shipped' ? ('externally_completed' as const) : ('approved' as const),
+            workflowVersion: c.stage === 'legacy_review' ? null : 'no_return_v1',
+            replacementPolicy: c.stage === 'legacy_review' ? null : policy,
+            replacementItems:
+              c.stage === 'missing_info' && c.index % 3 === 0
+                ? null
+                : [
+                    {
+                      lineId: randomUUID(),
+                      replacementSku: policy.replacementSku,
+                      replacementName: policy.replacementName,
+                      quantity: 3,
+                    },
+                  ],
+            approvedByStaffUserId: principal.userId,
+            approvedAt: new Date(
+              c.stage === 'pending'
+                ? c.index < 1001
+                  ? '2026-03-03'
+                  : '2026-02-02'
+                : c.stage === 'missing_info'
+                  ? c.index < 1001
+                    ? '2026-02-02'
+                    : '2026-03-03'
+                  : '2026-01-02',
+            ),
+            ...(c.stage === 'shipped'
+              ? {
+                  shipmentId: randomUUID(),
+                  shipmentRevision: 1,
+                  carrierCode: 'r3-fixture',
+                  carrierName: 'Isolated fixture',
+                  trackingNumber: 'R3-' + c.id,
+                  shippedAt: new Date('2026-01-04'),
+                  completedByStaffUserId: principal.userId,
+                  completedAt: new Date('2026-01-04'),
+                }
+              : {}),
+          })),
+        );
       }
       // Effective revisions, not original contact, determine readiness.
       for (const stage of ['pending', 'missing_info'] as const) {

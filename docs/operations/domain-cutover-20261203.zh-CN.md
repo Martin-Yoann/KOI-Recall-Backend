@@ -4,13 +4,13 @@
 
 ## 地址与配置
 
-| 用途 | 地址 |
-| --- | --- |
-| 消费者网站 | https://www.koiimporterinc.com |
-| 管理后台 | https://admin.koiimporterinc.com |
-| 独立 API | https://koi-recall-backend.vercel.app |
+| 用途         | 地址                                                  |
+| ------------ | ----------------------------------------------------- |
+| 消费者网站   | https://www.koiimporterinc.com                        |
+| 管理后台     | https://admin.koiimporterinc.com                      |
+| 独立 API     | https://koi-recall-backend.vercel.app                 |
 | 邮件事件回调 | https://koi-recall-backend.vercel.app/webhooks/resend |
-| 即时缓存刷新 | https://www.koiimporterinc.com/api/revalidate |
+| 即时缓存刷新 | https://www.koiimporterinc.com/api/revalidate         |
 
 管理后台域名不是 API。两个 Next.js 项目的生产 `NEXT_PUBLIC_API_URL` 均明确指向上述独立 API。API 的 `CONSUMER_WEB_BASE_URL` 从旧域名改为新消费者网站，覆盖后续验证、重置密码及业务邮件中由此配置生成的链接。`WEB_REVALIDATE_URL` 已指向新网站，保持原有共享密钥。
 
@@ -24,12 +24,12 @@ API 生产跨域白名单允许新 www、根域名及 admin 来源，以及两�
 
 在 Cloudflare 为 `koiimporterinc.com` 新增以下记录，未改动既有网站记录、Zoho MX、根域名 SPF 或 Zoho DKIM：
 
-| 类型 | 名称 | 内容 |
-| --- | --- | --- |
-| TXT | resend._domainkey | Resend 为此域名生成的 DKIM 公钥，以服务商页面为准 |
-| CNAME | rsend | rsend.forge.rmta.net，DNS Only |
-| CNAME | send | send.forge.rmta.net，DNS Only |
-| TXT | _dmarc | v=DMARC1; p=none; |
+| 类型  | 名称              | 内容                                              |
+| ----- | ----------------- | ------------------------------------------------- |
+| TXT   | resend._domainkey | Resend 为此域名生成的 DKIM 公钥，以服务商页面为准 |
+| CNAME | rsend             | rsend.forge.rmta.net，DNS Only                    |
+| CNAME | send              | send.forge.rmta.net，DNS Only                     |
+| TXT   | _dmarc            | v=DMARC1; p=none;                                 |
 
 新域名使用 Resend 当前提供的 Forge CNAME 配置，不照搬旧版 send 子域名的 MX/TXT 示例。DMARC 从不拦截的策略开始；此处未配置报告收件地址，因此不宣称已建立 DMARC 报告收集。
 
